@@ -1,0 +1,43 @@
+{
+  "PreToolUse": [
+    {
+      "matcher": "*",
+      "hooks": [
+        {
+          "type": "command",
+          "command": "python3 .agents/skills/reliability-kernel/scripts/rk_gate.py --platform codex --event pre_tool",
+          "timeout": 15
+        }
+      ]
+    }
+  ],
+  "PostToolUse": [
+    {
+      "matcher": "*",
+      "hooks": [
+        {
+          "type": "command",
+          "command": "python3 .agents/skills/reliability-kernel/scripts/rk_gate.py --platform codex --event post_tool",
+          "timeout": 10
+        }
+      ]
+    }
+  ],
+  "Stop": [
+    {
+      "matcher": "*",
+      "hooks": [
+        {
+          "type": "command",
+          "command": "python3 .agents/skills/reliability-kernel/scripts/rk_gate.py --platform codex --event stop",
+          "timeout": 45
+        },
+        {
+          "type": "command",
+          "command": "python3 .agents/skills/reliability-kernel/scripts/rk_judge.py --from-hook",
+          "timeout": 30
+        }
+      ]
+    }
+  ]
+}

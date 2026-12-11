@@ -1,0 +1,23 @@
+# Enforce deterministic LF line endings across Windows, macOS, and Linux
+# so .rk/capabilities.lock.json SHA-256 hashes match identically on all CI OSes.
+* text=auto eol=lf
+
+*.py text eol=lf
+*.md text eol=lf
+*.json text eol=lf
+*.jsonl text eol=lf
+*.yml text eol=lf
+*.yaml text eol=lf
+*.toml text eol=lf
+*.ini text eol=lf
+*.sh text eol=lf
+.gitattributes text eol=lf
+.gitignore text eol=lf
+
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.webp binary
+*.mp4 binary
+*.ico binary
+*.woff2 binary

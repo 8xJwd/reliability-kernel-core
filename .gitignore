@@ -1,0 +1,39 @@
+# Transient reliability-kernel runtime artifacts (keep capabilities.lock.json tracked)
+.rk/capabilities.manifest.json
+.rk/capabilities.local.lock.json
+.rk/install_receipt.json
+.rk/feature_list.json
+.rk/progress.log
+.rk/handoff_*.json
+.rk/contact_sheet_*.jpg
+.rk/gate_audit.log
+.rk/ab_benchmark_report.json
+.rk/last_verify.json
+.rk/stop_verify.json
+.rk/last_failure.json
+.rk/lessons.json
+.rk/vision_*.png
+.rk/vision_*.jpg
+.rk/vision_memory.json
+.rk/live_vision.json
+.rk/live_vision.stop
+.rk/live_vision.cmd.json
+.rk/live_vision.reply.json
+.rk/session_pulse.json
+.rk/pending_alert.json
+.rk/requirements.json
+.rk/stop_loop.json
+.rk/judge_report.json
+.agents/.rk/
+
+# Python / Node / Tool caches
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# LLM benchmark outputs (commit only reviewed results)
+benchmarks/llm_ab/results/*.jsonl
+**/.rk/capabilities.manifest.json

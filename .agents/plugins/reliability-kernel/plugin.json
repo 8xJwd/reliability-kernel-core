@@ -1,0 +1,15 @@
+{
+  "name": "reliability-kernel",
+  "displayName": "Reliability Kernel",
+  "version": "1.0.0",
+  "description": "Adaptive Tier 1 meta-skill with one-shot preflight quarantine, domain quality rubrics, hybrid 3-tier routing, and multi-domain oracle QA.",
+  "author": {
+    "name": "8xJwd"
+  },
+  "repository": "https://github.com/8xJwd/reliability-kernel-core",
+  "suggestedPrompts": [
+    "Audit and lock all installed skills, MCP servers, and local CLIs in this workspace",
+    "Route and execute my next engineering milestone with oracle verification",
+    "Run an isolated independent QA evaluation on my latest changes"
+  ]
+}

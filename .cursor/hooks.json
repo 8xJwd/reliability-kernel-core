@@ -1,0 +1,42 @@
+{
+  "version": 1,
+  "hooks": {
+    "beforeShellExecution": [
+      {
+        "command": "python .agents/skills/reliability-kernel/scripts/rk_gate.py --platform cursor --event pre_tool",
+        "timeout": 15,
+        "failClosed": true
+      }
+    ],
+    "beforeMCPExecution": [
+      {
+        "command": "python .agents/skills/reliability-kernel/scripts/rk_gate.py --platform cursor --event pre_tool",
+        "timeout": 15,
+        "failClosed": true
+      }
+    ],
+    "afterFileEdit": [
+      {
+        "command": "python .agents/skills/reliability-kernel/scripts/rk_gate.py --platform cursor --event post_tool",
+        "timeout": 15
+      }
+    ],
+    "afterShellExecution": [
+      {
+        "command": "python .agents/skills/reliability-kernel/scripts/rk_gate.py --platform cursor --event post_tool",
+        "timeout": 15
+      }
+    ],
+    "stop": [
+      {
+        "command": "python .agents/skills/reliability-kernel/scripts/rk_gate.py --platform cursor --event stop",
+        "timeout": 45,
+        "loop_limit": 3
+      },
+      {
+        "command": "python .agents/skills/reliability-kernel/scripts/rk_judge.py --from-hook",
+        "timeout": 30
+      }
+    ]
+  }
+}

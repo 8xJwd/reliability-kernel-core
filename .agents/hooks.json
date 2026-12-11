@@ -1,0 +1,61 @@
+{
+  "reliability-kernel": {
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "python skills/reliability-kernel/scripts/rk_discover.py --mode bootstrap --from-hook",
+        "timeout": 20
+      }
+    ],
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "python skills/reliability-kernel/scripts/rk_gate.py --platform antigravity --event pre_invocation",
+        "timeout": 15
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "run_command|write_file|edit_file|read_file|view_file|grep_search|write_to_file|replace_file_content|multi_replace_file_content|call_mcp_tool|mcp_.*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python skills/reliability-kernel/scripts/rk_gate.py --platform antigravity --event pre_tool",
+            "timeout": 15
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "write_file|edit_file|replace_file_content|multi_replace_file_content|write_to_file|run_command",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python skills/reliability-kernel/scripts/rk_gate.py --platform antigravity --event post_tool",
+            "timeout": 15
+          }
+        ]
+      }
+    ],
+    "PostInvocation": [
+      {
+        "type": "command",
+        "command": "python skills/reliability-kernel/scripts/rk_gate.py --platform antigravity --event post_invocation",
+        "timeout": 45
+      },
+      {
+        "type": "command",
+        "command": "python skills/reliability-kernel/scripts/rk_judge.py --from-hook",
+        "timeout": 30
+      }
+    ],
+    "Stop": [
+      {
+        "type": "command",
+        "command": "python skills/reliability-kernel/scripts/rk_gate.py --platform antigravity --event stop",
+        "timeout": 45
+      }
+    ]
+  }
+}
