@@ -20,9 +20,9 @@
 ## Core Capabilities
 
 1. **Zero-Skip Completeness (`rk_reqs.py` + `rk_gate.py`)**: Decomposes explicit instructions and negative constraints (`REQ-01..N`) and blocks premature completion until every requirement carries non-empty verified evidence (anti-loop cap at 3 refusals).
-2. **Real Eyes on Every Device (`rk_vision.py` + [`vlm_vision_bridge.py`](scripts/vlm_vision_bridge.py))**:
-   - **Web / UI**: Live browser DOM inspection, WCAG 2.1 pixel contrast, `elementFromPoint` z-index occlusion checks, `--explore` click deltas, and mobile `390x844` overflow detection.
-   - **0-VRAM Universal Image & Video Bridge**: Pure stdlib + FFmpeg bridge combining a **3×3 RGB pixel retina** (luminance, contrast, edge density, dominant color, blank quadrants, `--focus` foveal zoom), **single-pass video event retina** (`scene` cuts, `blackdetect`, `freezedetect`, `silencedetect`), **scene-anchored HD multi-sheet extraction** (`drawtext` timestamp badges, automatic 2-sheet batching, `HTTP 400` single-sheet fallback), and Retina-grounded VLM prompting (`offline`, remote `cloud`, or CPU-only `ollama-cpu` / `llamacpp-cpu` endpoints).
+2. **Real Eyes on Every Device (`0 MB` Local VRAM)**:
+   - **Web / UI Verification**: Live browser layout, WCAG contrast, z-index occlusion checks, interactive state verification, and mobile viewport overflow detection.
+   - **Universal Image & Video Inspection**: Deterministic image, screenshot, and multi-scene video verification designed to give both cloud and strictly blind text models real visual & temporal perception on standard CPU hardware (`0 MB` mandatory GPU VRAM).
 3. **Fail-Closed Supply-Chain & Tool Firewall (`rk_discover.py`, `rk_gate.py`, `rk_mcp.py`)**: Quarantines hidden Unicode, RTL bidi overrides, homoglyphs, prompt injections, and symlink escapes; enforces SHA-256 lockfiles ([`.rk/capabilities.lock.json`](.rk/capabilities.lock.json)); blocks secret reads (`.env`, SSH keys), destructive shell commands (`rm -rf`, `dd`), and uncached MCP calls.
 4. **7-Domain Oracles, AST Mutation & Auto-Judge (`rk_verify.py`, `rk_judge.py`, `rk_state.py`)**: Verifies `code` (`--mutate`), `ui`, `video`, `data`, `writing`, `game` (`--hitbox-json`), and `critical` (`--dry-run`) workloads, rejects hollow tests, triggers clean Git rollbacks after 2 consecutive failures, and scores projects `0–10` across 6 pillars.
 
@@ -30,7 +30,7 @@
 
 ## 0-VRAM Universal Vision (Live Blind-Model Proof)
 
-Side-by-side live verification on a `38.02 s` motion-design MP4 showing a strictly blind text model (`deeprelay/glm-5.3`, returning `HTTP 400` on raw images) going from `0/12` scenes to verbatim `12/12` scene + OCR + temporal defect comprehension using [`vlm_vision_bridge.py`](scripts/vlm_vision_bridge.py) at `0 MB` local GPU VRAM:
+Side-by-side live verification on a `38.02 s` motion-design MP4 showing a strictly text-only model (`deeprelay/glm-5.3`, which rejects direct image input with `HTTP 400`) going from `0/12` scenes to verbatim `12/12` scene, OCR, and temporal defect comprehension at **`0 MB` local GPU VRAM**:
 
 ![0-VRAM Universal Vision Bridge live blind-model proof](docs/assets/vision_0vram_proof.png)
 
@@ -77,12 +77,12 @@ Always-on prompt budget stays strictly `< 1,500 B`: [`AGENTS.md`](AGENTS.md) (`1
 | **[`rk_gate.py`](.agents/skills/reliability-kernel/scripts/rk_gate.py)** | Multi-host fail-closed hook firewall & Stop gate | `--platform <host> --event <phase>` |
 | **[`rk_reqs.py`](.agents/skills/reliability-kernel/scripts/rk_reqs.py)** | Verbatim Zero-Skip `REQ-01..N` requirement ledger | `--capture`, `--add`, `--resolve`, `--list` |
 | **[`rk_router.py`](.agents/skills/reliability-kernel/scripts/rk_router.py)** | Bilingual FR/EN tier/surface router & fast `repo_map` | `--preflight --query "<task>"` |
-| **[`rk_vision.py`](.agents/skills/reliability-kernel/scripts/rk_vision.py)** | Web DOM/WCAG/occlusion, image grids, FFmpeg & desktop UIA | `--mode web\|image\|video\|desktop --brief` |
+| **[`rk_vision.py`](.agents/skills/reliability-kernel/scripts/rk_vision.py)** | Web UI, image, video & desktop verification runner | `--mode web\|image\|video\|desktop --brief` |
 | **[`rk_verify.py`](.agents/skills/reliability-kernel/scripts/rk_verify.py)** | 7-domain deterministic oracles & AST `--mutate` | `--domain code\|ui\|video\|data\|writing\|game\|critical` |
 | **[`rk_judge.py`](.agents/skills/reliability-kernel/scripts/rk_judge.py)** | 6-pillar automatic workspace scorer (`0–10`) + `fix_hints` | `--workspace . --strict-10 --brief` |
 | **[`rk_mcp.py`](.agents/skills/reliability-kernel/scripts/rk_mcp.py)** | Closed-world stdio JSON-RPC MCP server | `--workspace .` |
 | **[`rk_state.py`](.agents/skills/reliability-kernel/scripts/rk_state.py)** | 2-strike circuit breaker, snapshots & Git rollback | `--snapshot`, `--rollback-and-brief <id>` |
-| **[`vlm_vision_bridge.py`](scripts/vlm_vision_bridge.py)** | Universal `0 MB VRAM` image/video bridge (`offline`/`cloud`/CPU) | `--mode image\|video --focus auto --profile offline` |
+| **[`vlm_vision_bridge.py`](scripts/vlm_vision_bridge.py)** | Universal `0 MB VRAM` image & video bridge | `--mode image\|video --profile offline` |
 
 ---
 
