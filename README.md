@@ -30,8 +30,6 @@ python install.py --target /path/to/your-project --platforms all --with-mcp
 
 Remove it anytime with `--uninstall`. Full options in [Quickstart](#quickstart-1-command-windows--macos--linux).
 
-`reliability-kernel-core` wraps any major AI coding agent with deterministic pre-tool security vetoes, Zero-Skip requirement tracking, real visual/domain verification, AST mutation testing, 2-strike Git rollbacks, and automatic 6-pillar self-judgment — running **100% on Python 3.10+ standard library** with **`0 MB` mandatory local VRAM**.
-
 ![reliability-kernel-core v1.0.0 hero banner](docs/assets/hero_banner.png)
 
 ---
