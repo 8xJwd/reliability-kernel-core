@@ -1,6 +1,6 @@
 ![reliability-kernel-core v1.0.0 hero banner](docs/assets/hero_banner.png)
 
-# `reliability-kernel-core` (`v1.0.0`)
+# <img src="docs/assets/icon.svg" width="36" align="absmiddle" alt="reliability-kernel-core icon" /> `reliability-kernel-core` (`v1.0.0`)
 
 [![CI](https://github.com/8xJwd/reliability-kernel-core/actions/workflows/ci.yml/badge.svg)](https://github.com/8xJwd/reliability-kernel-core/actions/workflows/ci.yml)
 ![Python 3.10+ Stdlib](https://img.shields.io/badge/Python-3.10%2B%20Stdlib%20Core-38bdf8?style=flat-square)
