@@ -1,9 +1,9 @@
 <p align="center">
-  <a href="https://github.com/8xJwd/reliability-kernel-core/releases/tag/v1.0.0">
-    <img src="docs/assets/demo_preview.gif" alt="reliability-kernel-core v1.0.0 launch demo preview" width="100%" />
+  <a href="#latest-verified-results-dec-2026--v100">
+    <img src="docs/assets/results_comparison.gif" alt="Without Kernel vs With reliability-kernel-core verified results comparison" width="100%" />
   </a>
   <br />
-  <sub><b>Auto-playing launch demo preview</b> · <a href="https://github.com/8xJwd/reliability-kernel-core/releases/tag/v1.0.0">Watch the full 1080p 60fps launch video with audio &amp; SFX in Release v1.0.0 →</a></sub>
+  <sub><b>Live Before vs After Comparison (Dec 2026)</b> · <a href="#latest-verified-results-dec-2026--v100">See full benchmark tables &amp; multi-OS CI details →</a></sub>
 </p>
 
 # <img src="docs/assets/icon.svg" width="36" align="absmiddle" alt="reliability-kernel-core icon" /> `reliability-kernel-core` (`v1.0.0`)
