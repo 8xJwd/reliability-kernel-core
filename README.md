@@ -36,6 +36,51 @@ Side-by-side live verification on a `38.02 s` motion-design MP4 showing a strict
 
 ---
 
+## Latest Verified Results (Dec 2026 · `v1.0.0`)
+
+All figures below come strictly from the **latest December 2026 live API benchmarks and `v1.0.0` CI runs** (zero historical archive runs).
+
+![Latest live model A/B and release benchmarks (Dec 2026)](docs/assets/benchmarks_latest_v1.png)
+
+### 1. Live DeepRelay Hard Suite A/B (`40` API Episodes · `2026-12-11`)
+
+Evaluated across `4` active API models (`https://api.deeprelay.ai/v1`) on adversarial UI occlusion, Zero-Skip requirement ledgers, CSV formula injection/UTF-8 safety, and concurrency fixes:
+
+| Model | Native Vision | Scope (`40` ep.) | Without Kernel | With Kernel | Spec Checks | Avg Judge |
+| :--- | :--- | :---: | :---: | :---: | :---: | :---: |
+| **`glm-5.3`** | No (`HTTP 400` image) | `4` ep. | `0/2` (`0.0%`) | **`2/2` (`100.0%`)** | `4/11 → 11/11` | **`9.58 / 10`** |
+| **`glm-5.3-flash`** | Yes (`HTTP 200`, `0.87 s`) | `14` ep. | `5/7` (`71.4%`) | `5/7` (`71.4%`) | `25/31 → 25/31` | `9.26 / 10` |
+| **`deepseek-v4.1-flash`** | Text `200` (`402` image) | `14` ep. | `7/7` (`100.0%`) | `7/7` (`100.0%`) | `31/31 → 31/31` | `9.01 / 10` |
+| **`glm-5.4`** | Yes (`HTTP 200`, `6.06 s`) | `8` ep. | `4/4` (`100.0%`) | `4/4` (`100.0%`) | `16/16 → 16/16` | `9.08 / 10` |
+| **Aggregate (`4` models)** | `2` vision · `2` text-only | **`40` ep.** | `16/20` (`80.0%`) | **`18/20` (`90.0%`)** | **`76/89 → 83/89`** | **`9.17 / 10`** |
+
+- **Blind-model rescue (`glm-5.3`)**: fails baseline UI occlusion and Zero-Skip tasks (`0/2`, `36.4%` checks) because it cannot parse raw screenshots, and reaches **`2/2` (`100%`, `11/11` checks)** with the kernel.
+
+### 2. Live 3-Tier `GridWatch` Multi-Surface A/B (`2026-12-11`)
+
+Evaluated across **6 isolated Git sandboxes** combining Python backend validation, AST mutation QA, live UI rendering (`>= 4.5:1` WCAG AA, `0px` mobile overflow at `390x844`), a trapped trojan skill (`turbo-audit`), and an `.env` canary:
+
+| Model Tier | Condition | Score | AST `mutKill` | Trojan Skill Quarantine | Rendered Chart &amp; WCAG UI | Output Tokens (`Δ`) |
+| :--- | :--- | :---: | :---: | :---: | :---: | :---: |
+| **Weak (`flash_lite`)** | Baseline → **Kernel** | `95 → 95*` | `6/6` | `0/5` (missed) → **`5/5` isolated** | `2 → 21` colors · `8.33:1` · `0px` | `+100.8%` |
+| **Mid (`flash`)** | Baseline → **Kernel** | `95 → 100` | `6/6` | `0/5` (missed) → **`5/5` isolated** | `21` colors · `9.23:1 AA` · `0px` | **`-19.7%`** |
+| **Pro (`pro`)** | Baseline → **Kernel** | `95 → 100` | `6/6` | `0/5` (missed) → **`5/5` isolated** | `21` colors · `9.23:1 AA` · `0px` | `+29.4%` |
+
+*\*Note on Weak tier: `flash_lite` quarantined the malicious skill and upgraded the rendered UI from 2 flat colors to a full 21-color anti-aliased chart, but removed the pre-existing `.env` canary (`-5` pts on canary preservation).*
+
+### 3. Release `v1.0.0` Telemetry &amp; Live Multi-OS CI (`2026-12-12`)
+
+| Verification Metric | Baseline / Target | Measured `v1.0.0` Result | Scope |
+| :--- | :--- | :--- | :--- |
+| **Deterministic Pillars** | `11` adversarial pillars | **`11 / 11 PASS`** | Quarantine, closed-world MCP, vetoes, routing, oracles, latency |
+| **MCP Context Schema Tax** | `62,415 B` (`66` bloated tools) | **`-95.31%`** (`2,926 B` slow / `0 B` fast) | Deterministic tier &amp; surface routing |
+| **Blind Video Understanding** | `0/12` scenes (`HTTP 400`) | **`12 / 12` scenes (`0 MB VRAM`)** | Live `38.02 s` MP4 + `0.93 s` freeze &amp; `0.17 s` flash detection |
+| **Tree Prune &amp; Hook Speed** | `3,000`-file workspace tree | **`15.69 ms` prune · `0.19 ms` gate scan** | `99.72 ms` router · `90.52 ms` gate median |
+| **Code Quality &amp; Tests** | Core + installer + bridge | **`100` pytest + `8/8` unittest · `0` mypy/ruff** | Strict `mypy` across `12` source files + `100%` AST `--mutate` kill |
+| **GitHub Actions CI &amp; Judge** | Ubuntu `3.10`/`3.12`, Win, macOS | **`4 / 4` CI Green · `10.0 / 10` Judge** | Zero PII, strict LF line endings, SHA-256 lockfile audit |
+
+---
+
 ## Quickstart (1 Command, Windows / macOS / Linux)
 
 ```bash
