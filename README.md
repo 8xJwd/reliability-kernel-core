@@ -1,3 +1,5 @@
+![reliability-kernel-core v1.0.0 hero banner](docs/assets/hero_banner.png)
+
 # `reliability-kernel-core` (`v1.0.0`)
 
 [![CI](https://github.com/8xJwd/reliability-kernel-core/actions/workflows/ci.yml/badge.svg)](https://github.com/8xJwd/reliability-kernel-core/actions/workflows/ci.yml)
@@ -22,6 +24,14 @@
    - **0-VRAM Universal Image & Video Bridge**: Pure stdlib + FFmpeg bridge combining a **3×3 RGB pixel retina** (luminance, contrast, edge density, dominant color, blank quadrants, `--focus` foveal zoom), **single-pass video event retina** (`scene` cuts, `blackdetect`, `freezedetect`, `silencedetect`), **scene-anchored HD multi-sheet extraction** (`drawtext` timestamp badges, automatic 2-sheet batching, `HTTP 400` single-sheet fallback), and Retina-grounded VLM prompting (`offline`, remote `cloud`, or CPU-only `ollama-cpu` / `llamacpp-cpu` endpoints).
 3. **Fail-Closed Supply-Chain & Tool Firewall (`rk_discover.py`, `rk_gate.py`, `rk_mcp.py`)**: Quarantines hidden Unicode, RTL bidi overrides, homoglyphs, prompt injections, and symlink escapes; enforces SHA-256 lockfiles ([`.rk/capabilities.lock.json`](.rk/capabilities.lock.json)); blocks secret reads (`.env`, SSH keys), destructive shell commands (`rm -rf`, `dd`), and uncached MCP calls.
 4. **7-Domain Oracles, AST Mutation & Auto-Judge (`rk_verify.py`, `rk_judge.py`, `rk_state.py`)**: Verifies `code` (`--mutate`), `ui`, `video`, `data`, `writing`, `game` (`--hitbox-json`), and `critical` (`--dry-run`) workloads, rejects hollow tests, triggers clean Git rollbacks after 2 consecutive failures, and scores projects `0–10` across 6 pillars.
+
+---
+
+## 0-VRAM Universal Vision (Live Blind-Model Proof)
+
+Side-by-side live verification on a `38.02 s` motion-design MP4 showing a strictly blind text model (`deeprelay/glm-5.3`, returning `HTTP 400` on raw images) going from `0/12` scenes to verbatim `12/12` scene + OCR + temporal defect comprehension using [`vlm_vision_bridge.py`](scripts/vlm_vision_bridge.py) at `0 MB` local GPU VRAM:
+
+![0-VRAM Universal Vision Bridge live blind-model proof](docs/assets/vision_0vram_proof.png)
 
 ---
 
@@ -56,6 +66,8 @@ python install.py --target /path/to/your-project --uninstall
 
 ## Architecture & Modules (`1,467 B` Always-On Core)
 
+![reliability-kernel-core v1.0.0 3-tier deterministic architecture](docs/assets/architecture_v1.png)
+
 Always-on prompt budget stays strictly `< 1,500 B`: [`AGENTS.md`](AGENTS.md) (`1,079 B`) + [`.agents/rules/rk-core.md`](.agents/rules/rk-core.md) (`388 B`) = **`1,467 B`** (`1,478 B` total including [`CLAUDE.md`](CLAUDE.md) `11 B` `@AGENTS.md`). Simple questions route via `TIER_0_DIRECT` (`0` scripts executed, `0 B` MCP bloat).
 
 | Module | Purpose | Key Interface |
@@ -74,6 +86,8 @@ Always-on prompt budget stays strictly `< 1,500 B`: [`AGENTS.md`](AGENTS.md) (`1
 ---
 
 ## Reproducible Verification Suite
+
+![reliability-kernel-core v1.0.0 11-pillar scorecard and multi-OS CI](docs/assets/scorecard_v1.png)
 
 ```bash
 python .agents/skills/reliability-kernel/scripts/rk_discover.py --mode audit --scope workspace --workspace .
