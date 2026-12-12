@@ -1,4 +1,10 @@
-![reliability-kernel-core v1.0.0 hero banner](docs/assets/hero_banner.png)
+<p align="center">
+  <a href="https://github.com/8xJwd/reliability-kernel-core/releases/tag/v1.0.0">
+    <img src="docs/assets/demo_preview.gif" alt="reliability-kernel-core v1.0.0 launch demo preview" width="100%" />
+  </a>
+  <br />
+  <sub><b>Auto-playing launch demo preview</b> · <a href="https://github.com/8xJwd/reliability-kernel-core/releases/tag/v1.0.0">Watch the full 1080p 60fps launch video with audio &amp; SFX in Release v1.0.0 →</a></sub>
+</p>
 
 # <img src="docs/assets/icon.svg" width="36" align="absmiddle" alt="reliability-kernel-core icon" /> `reliability-kernel-core` (`v1.0.0`)
 
@@ -14,6 +20,8 @@
 > **Created by [@8xJwd](https://github.com/8xJwd)** · **MIT License.** See [LICENSE](LICENSE), [NOTICE](NOTICE), [CITATION.cff](CITATION.cff), [CHANGELOG.md](CHANGELOG.md), and [SECURITY.md](SECURITY.md).
 
 `reliability-kernel-core` wraps any major AI coding agent with deterministic pre-tool security vetoes, Zero-Skip requirement tracking, real visual/domain verification, AST mutation testing, 2-strike Git rollbacks, and automatic 6-pillar self-judgment — running **100% on Python 3.10+ standard library** with **`0 MB` mandatory local VRAM**.
+
+![reliability-kernel-core v1.0.0 hero banner](docs/assets/hero_banner.png)
 
 ---
 
