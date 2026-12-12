@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 8xJwd (https://github.com/8xJwd/reliability-kernel-core)
 """
 install_global_antigravity.py — Safe Global Antigravity Installer (v0.1).
 Defaults to --dry-run (read-only preview). Pass --apply to install skills,

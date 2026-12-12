@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 8xJwd (https://github.com/8xJwd/reliability-kernel-core)
 """0-VRAM universal vision bridge for images and video contact sheets.
 
 100% Python 3.10+ stdlib (zero pip dependencies, zero mandatory local GPU VRAM).

@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 8xJwd (https://github.com/8xJwd/reliability-kernel-core)
 """
 install.py — Portable 1-Command Installer for reliability-kernel (v0.1).
 Installs the skill bundle, rules, subagent, platform lifecycle hooks, .gitignore rules,

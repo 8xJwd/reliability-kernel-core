@@ -3,6 +3,7 @@
 # <img src="docs/assets/icon.svg" width="36" align="absmiddle" alt="reliability-kernel-core icon" /> `reliability-kernel-core` (`v1.0.0`)
 
 [![CI](https://github.com/8xJwd/reliability-kernel-core/actions/workflows/ci.yml/badge.svg)](https://github.com/8xJwd/reliability-kernel-core/actions/workflows/ci.yml)
+[![Author](https://img.shields.io/badge/Author-8xJwd-0ea5e9?style=flat-square&logo=github)](https://github.com/8xJwd)
 ![Python 3.10+ Stdlib](https://img.shields.io/badge/Python-3.10%2B%20Stdlib%20Core-38bdf8?style=flat-square)
 ![Zero External Deps](https://img.shields.io/badge/Dependencies-0%20Required-10b981?style=flat-square)
 ![Zero VRAM](https://img.shields.io/badge/Local%20VRAM-0%20MB%20Required-06b6d4?style=flat-square)
@@ -10,7 +11,7 @@
 ![License](https://img.shields.io/badge/License-MIT-yellow?style=flat-square)
 
 > **Pure, zero-dependency reliability, vision, and security kernel for AI coding agents.**  
-> **MIT License.** See [LICENSE](LICENSE), [CHANGELOG.md](CHANGELOG.md), and [SECURITY.md](SECURITY.md).
+> **Created by [@8xJwd](https://github.com/8xJwd)** · **MIT License.** See [LICENSE](LICENSE), [NOTICE](NOTICE), [CITATION.cff](CITATION.cff), [CHANGELOG.md](CHANGELOG.md), and [SECURITY.md](SECURITY.md).
 
 `reliability-kernel-core` wraps any major AI coding agent with deterministic pre-tool security vetoes, Zero-Skip requirement tracking, real visual/domain verification, AST mutation testing, 2-strike Git rollbacks, and automatic 6-pillar self-judgment — running **100% on Python 3.10+ standard library** with **`0 MB` mandatory local VRAM**.
 
@@ -108,6 +109,9 @@ python .agents/skills/reliability-kernel/scripts/rk_judge.py --workspace . --str
 
 ---
 
-## Ownership & License
+## Author, Attribution & License
 
-Copyright (c) 2026 **8xJwd**. Distributed under the [MIT License](LICENSE). See [SECURITY.md](SECURITY.md) for responsible disclosure.
+- **Original Creator & Author**: **[@8xJwd](https://github.com/8xJwd)**
+- **Canonical Repository**: [`https://github.com/8xJwd/reliability-kernel-core`](https://github.com/8xJwd/reliability-kernel-core)
+- **License & Mandatory Credit**: Copyright (c) 2026 **8xJwd**. Distributed under the [MIT License](LICENSE). Any copy, fork, redistribution, or substantial portion of this project **must preserve** the copyright and attribution notices in [LICENSE](LICENSE) and [NOTICE](NOTICE) — stripping author credit or passing this work off under another name violates the license.
+- **How to Cite**: Use GitHub's **"Cite this repository"** button or [`CITATION.cff`](CITATION.cff). See [SECURITY.md](SECURITY.md) for responsible disclosure.
