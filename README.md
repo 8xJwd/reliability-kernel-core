@@ -16,8 +16,19 @@
 ![Platforms](https://img.shields.io/badge/AI%20Hosts-7%20Platforms-818cf8?style=flat-square)
 ![License](https://img.shields.io/badge/License-MIT-yellow?style=flat-square)
 
-> **Pure, zero-dependency reliability, vision, and security kernel for AI coding agents.**  
-> **Created by [@8xJwd](https://github.com/8xJwd)** · **MIT License.** See [LICENSE](LICENSE), [NOTICE](NOTICE), [CITATION.cff](CITATION.cff), [CHANGELOG.md](CHANGELOG.md), and [SECURITY.md](SECURITY.md).
+> **Guardrails for AI coding agents (Claude Code, Cursor, Codex, Gemini CLI, Copilot…).** Blocks secret reads, destructive commands, prompt injection and trojan skills before your agent runs them, and checks its work before it says "done". Pure Python, 0 dependencies, 0 MB VRAM.
+>
+> **Created by [@8xJwd](https://github.com/8xJwd)** · MIT License · [LICENSE](LICENSE) · [CHANGELOG](CHANGELOG.md) · [SECURITY](SECURITY.md)
+
+**Try it in 30 seconds:**
+
+```bash
+git clone https://github.com/8xJwd/reliability-kernel-core
+cd reliability-kernel-core
+python install.py --target /path/to/your-project --platforms all --with-mcp
+```
+
+Remove it anytime with `--uninstall`. Full options in [Quickstart](#quickstart-1-command-windows--macos--linux).
 
 `reliability-kernel-core` wraps any major AI coding agent with deterministic pre-tool security vetoes, Zero-Skip requirement tracking, real visual/domain verification, AST mutation testing, 2-strike Git rollbacks, and automatic 6-pillar self-judgment — running **100% on Python 3.10+ standard library** with **`0 MB` mandatory local VRAM**.
 
