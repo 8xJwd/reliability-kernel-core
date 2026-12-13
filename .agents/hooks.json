@@ -16,7 +16,7 @@
     ],
     "PreToolUse": [
       {
-        "matcher": "run_command|write_file|edit_file|read_file|view_file|grep_search|write_to_file|replace_file_content|multi_replace_file_content|call_mcp_tool|mcp_.*",
+        "matcher": ".*",
         "hooks": [
           {
             "type": "command",
@@ -28,7 +28,7 @@
     ],
     "PostToolUse": [
       {
-        "matcher": "write_file|edit_file|replace_file_content|multi_replace_file_content|write_to_file|run_command",
+        "matcher": "write_file|edit_file|replace_file_content|multi_replace_file_content|write_to_file|run_command|PowerShell|Bash|Edit|Write|MultiEdit|NotebookEdit",
         "hooks": [
           {
             "type": "command",

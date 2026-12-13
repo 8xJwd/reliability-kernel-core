@@ -17,7 +17,7 @@
     ],
     "PreToolUse": [
       {
-        "matcher": "Bash|Edit|Write|Read|mcp__.*",
+        "matcher": ".*",
         "hooks": [
           {
             "type": "command",
@@ -30,7 +30,7 @@
     ],
     "PostToolUse": [
       {
-        "matcher": "Bash|Edit|Write",
+        "matcher": "Bash|PowerShell|Edit|MultiEdit|Write|NotebookEdit",
         "hooks": [
           {
             "type": "command",

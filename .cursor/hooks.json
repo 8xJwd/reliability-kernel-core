@@ -15,6 +15,13 @@
         "failClosed": true
       }
     ],
+    "beforeReadFile": [
+      {
+        "command": "python .agents/skills/reliability-kernel/scripts/rk_gate.py --platform cursor --event pre_tool",
+        "timeout": 15,
+        "failClosed": true
+      }
+    ],
     "afterFileEdit": [
       {
         "command": "python .agents/skills/reliability-kernel/scripts/rk_gate.py --platform cursor --event post_tool",
