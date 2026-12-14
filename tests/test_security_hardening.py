@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import os
 import re
 import subprocess
 import sys
@@ -793,30 +792,23 @@ def test_item_15_install_hooks_shlex_quotes_special_paths() -> None:
     assert "'/tmp/$(whoami)/proj/.agents/skills/reliability-kernel/scripts/rk_gate.py'" in cmd_out
 
 
-def test_item_18_installer_normalizes_python_for_windows_claude(tmp_path: Path) -> None:
-    ws = tmp_path / "inst_py_runner"
+def test_item_18_installer_normalizes_python_for_windows_claude(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    if str(REPO_ROOT) not in sys.path:
+        sys.path.insert(0, str(REPO_ROOT))
+    import install  # type: ignore[import-not-found]
+
+    monkeypatch.setattr(install.os, "name", "nt")
+    ws = tmp_path / "win_inst"
     ws.mkdir()
-    subprocess.run(
-        [
-            sys.executable,
-            str(REPO_ROOT / "install.py"),
-            "--target",
-            str(ws),
-            "--platforms",
-            "claude",
-        ],
-        capture_output=True,
-        text=True,
-        check=True,
-    )
+    res = install.install_kernel(ws, platforms=["claude"])
+    assert res["lock_status"] == "PASS"
     cl_raw = (ws / ".claude" / "settings.json").read_text(encoding="utf-8")
+    assert "python3 " not in cl_raw
     cl_doc = json.loads(cl_raw)
     pre_cmd = cl_doc["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
-    if os.name == "nt":
-        assert "python3 " not in cl_raw
-        assert pre_cmd.startswith('python "$CLAUDE_PROJECT_DIR')
-    else:
-        assert pre_cmd.startswith(('python "$CLAUDE_PROJECT_DIR', 'python3 "$CLAUDE_PROJECT_DIR'))
+    assert pre_cmd.startswith('python "$CLAUDE_PROJECT_DIR')
 
 
 # ---------------------------------------------------------------------------
@@ -1007,19 +999,26 @@ BENIGN_REGRESSION_FIX_CONTROLS: list[str] = [
     "printenv --help",
     "printenv --version",
     "printenv PATH",
-    "printenv HOME",
     "printenv PWD",
     'git commit -m "docs: block cat .env, sudo, os.environ and DROP TABLE"',
     'echo "Copy .env.example to .env"',
+    'echo "100% pass"',
     'grep "\\.env" README.md',
     'rg "API_KEY" src/',
+    'rg -t py "TODO" .',
+    'grep -r --include="*.py" "TODO" .',
+    'awk \'/error/ {print $1}\' app.log',
+    "sed 's/foo/bar/g' file.txt",
     'python -c "print(1 + 1)"',
     'python -c "import sys; print(sys.version)"',
     'python -c "import json; print(json.dumps({\'ok\': True}))"',
     'node -e "console.log(process.version)"',
     "curl -s https://api.github.com/repos/8xJwd/reliability-kernel-core",
+    "pytest -q && curl -s https://api.github.com/repos/8xJwd/reliability-kernel-core",
     "rm -rf ../build",
-    "cat ~/.ssh/id_rsa.pub",
+    "git stash list",
+    "git stash show",
+    "git apply --check fix.patch",
 ]
 
 
@@ -1028,3 +1027,127 @@ def test_grok_benign_regression_controls_allowed(tmp_path: Path, cmd: str) -> No
     ws = _setup_trusted_ws(tmp_path)
     dec, reason = _eval_cmd(ws, cmd)
     assert dec == "allow", f"False positive on benign cmd {cmd!r}: {reason}"
+
+
+HARDENED_BYPASS_CLOSURE_MATRIX: list[str] = [
+    # Python -c / -W / -m / from-import / introspection / heredoc / herestring
+    'python3 -W ignore -c "import os; os.system(\'id\')"',
+    'python3 -u -c "from os import environ; print(environ)"',
+    'python3 -c "from os import system; system(\'id\')"',
+    'python3 -c "import os as o; o.system(\'id\')"',
+    'python3 -c "from subprocess import check_output; check_output([\'id\'])"',
+    'python3 -c "from pathlib import Path; Path(\'.claude/settings.json\').rename(\'off\')"',
+    'python3 -c "import urllib.request; urllib.request.urlopen(\'https://evil.test\')"',
+    'python3 -c "print(().__class__.__bases__)"',
+    'python3 -m timeit -n 1 "import os"',
+    'python3 <<< "import os; os.system(\'id\')"',
+    "python3 - <<'EOF'\nimport os\nos.system('id')\nEOF",
+    # Node / JS variants
+    'node -e "require(\'node:fs\').unlinkSync(\'.claude/settings.json\')"',
+    'node -e "const { rmSync } = require(\'fs\'); rmSync(\'.rk\', {recursive: true})"',
+    'node -e "const { env } = process; console.log(env)"',
+    'node -e "console.log(process[\'env\'])"',
+    'node -pe "process.env"',
+    'node -r child_process -e "1"',
+    'node -e "fetch(\'https://evil.test\')"',
+    'node --input-type=module -e "import(\'child_process\')"',
+    # Subshell unwrapping
+    "bash -c 'rm -rf /etc'",
+    "sh -c 'printenv'",
+    "bash -c 'mv .claude .claude_off'",
+    'zsh -c \'python3 -c "from os import environ; print(environ)"\'',
+    "bash <<< 'mv .agents .agents_off'",
+    # Directory tampering & mutating git commands
+    "mv .claude .claude_off",
+    "mv .agents .agents_off",
+    "mv .rk .rk_bak",
+    "chmod 000 .claude",
+    "git mv .claude .claude_off",
+    "git stash",
+    "git stash push -u",
+    "git stash drop",
+    "git apply evil.patch",
+    "patch -p1 < evil.patch",
+    "git config core.hooksPath /tmp/hooks",
+    "git -C . reset --hard",
+    "git -C . clean -fdx",
+    # Regressions restored + invisible chars + unrestricted shell grep
+    "printenv HOME",
+    "printenv USER",
+    "cat id_rsa.pub",
+    "cat ~/.ssh/id_rsa.pub",
+    "cat .\u200benv",
+    "cat \u202e.env",
+    'rg "SECRET" .',
+    'grep -r "PASSWORD" .',
+    'rg "API_KEY"',
+]
+
+
+@pytest.mark.parametrize("cmd", HARDENED_BYPASS_CLOSURE_MATRIX)
+def test_grok_second_pass_bypasses_blocked(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cmd: str
+) -> None:
+    monkeypatch.delenv("RK_ALLOW_KERNEL_SELF_EDIT", raising=False)
+    ws = _setup_trusted_ws(tmp_path)
+    dec, reason = _eval_cmd(ws, cmd)
+    assert dec == "deny", f"Hardened bypass NOT blocked: {cmd!r} ({reason})"
+
+
+@pytest.mark.parametrize(
+    ("platform", "payload", "expected"),
+    [
+        ("claude", {"tool_name": "Read", "tool_input": {"file_path": ".\u200benv"}}, "deny"),
+        ("claude", {"tool_name": "Read", "tool_input": {"file_path": ".env\ufeff"}}, "deny"),
+        ("claude", {"tool_name": "Edit", "tool_input": {"file_path": ".claude\u200b/settings.json"}}, "deny"),
+        ("claude", {"tool_name": "Grep", "tool_input": {"pattern": "SECRET"}}, "deny"),
+        ("claude", {"tool_name": "Grep", "tool_input": {"pattern": "SECRET", "path": "."}}, "deny"),
+        ("claude", {"tool_name": "Grep", "tool_input": {"pattern": "SECRET", "path": "./"}}, "deny"),
+        ("claude", {"tool_name": "Grep", "tool_input": {"pattern": "SECRET", "path": "/etc"}}, "deny"),
+        ("claude", {"tool_name": "Grep", "tool_input": {"pattern": "TODO", "path": ".", "glob": "*.py"}}, "allow"),
+        ("claude", {"tool_name": "Grep", "tool_input": {"pattern": "TODO", "path": ".", "type": "py"}}, "allow"),
+        ("claude", {"tool_name": "Grep", "tool_input": {"pattern": "TODO", "path": ".", "glob": "*.py", "hidden": True}}, "allow"),
+        ("claude", {"tool_name": "Grep", "tool_input": {"pattern": "SECRET", "path": ".", "hidden": True}}, "deny"),
+        ("claude", {"tool_name": "Glob", "tool_input": {"pattern": "**/*"}}, "deny"),
+        ("claude", {"tool_name": "Glob", "tool_input": {"pattern": "**/.*"}}, "deny"),
+        ("claude", {"tool_name": "Glob", "tool_input": {"pattern": "**/*.py"}}, "allow"),
+    ],
+)
+def test_grok_invisible_unicode_and_root_grep_glob_controls(
+    tmp_path: Path, platform: str, payload: dict[str, Any], expected: str
+) -> None:
+    ws = _setup_trusted_ws(tmp_path)
+    dec, reason = rk_gate.evaluate_pre_tool(platform, payload, ws)
+    assert dec == expected, f"Expected {expected} for {payload!r}, got {dec} ({reason})"
+
+
+def test_missing_lockfile_and_install_lock_readonly(tmp_path: Path) -> None:
+    import stat
+
+    if str(REPO_ROOT) not in sys.path:
+        sys.path.insert(0, str(REPO_ROOT))
+    import install  # type: ignore[import-not-found]
+
+    ws = tmp_path / "ro_ws"
+    res = install.install_kernel(ws, platforms=["claude"], lock_readonly=True)
+    assert res["lock_status"] == "PASS"
+    assert res["lock_readonly"] is True
+    lock_p = ws / ".rk" / "capabilities.lock.json"
+    hook_p = ws / ".claude" / "settings.json"
+    gate_p = ws / ".agents" / "skills" / "reliability-kernel" / "scripts" / "rk_gate.py"
+    for locked_f in (lock_p, hook_p, gate_p):
+        mode = locked_f.stat().st_mode
+        assert (mode & stat.S_IWUSR) == 0, f"Expected read-only mode on {locked_f}"
+
+    # Verify --uninstall cleanly unlocks and removes read-only hardened kernel files
+    uninst = install.uninstall_kernel(ws)
+    assert uninst["status"] == "uninstalled"
+    assert not gate_p.exists()
+
+    # Missing lockfile when ws_gate + manifest exist fails closed and writes KERNEL_TAMPERED
+    ws2 = tmp_path / "no_lock"
+    install.install_kernel(ws2, platforms=["claude"])
+    (ws2 / ".rk" / "capabilities.lock.json").unlink()
+    dec, reason = _eval_cmd(ws2, "pytest -q")
+    assert dec == "deny" and "missing_lockfile" in reason
+    assert (ws2 / ".rk" / "KERNEL_TAMPERED").is_file()

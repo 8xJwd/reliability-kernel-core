@@ -93,7 +93,7 @@ Evaluated across **6 isolated Git sandboxes** combining Python backend validatio
 | **MCP Context Schema Tax** | `62,415 B` (`66` bloated tools) | **`-95.31%`** (`2,926 B` slow / `0 B` fast) | Deterministic tier &amp; surface routing |
 | **Blind Video Understanding** | `0/12` scenes (`HTTP 400`) | **`12 / 12` scenes (`0 MB VRAM`)** | Live `38.02 s` MP4 + `0.93 s` freeze &amp; `0.17 s` flash detection |
 | **Tree Prune &amp; Hook Speed** | `3,000`-file workspace tree | **`15.69 ms` prune · `0.19 ms` gate scan** | `99.72 ms` router · `90.52 ms` gate median |
-| **Code Quality &amp; Tests** | Core + installer + bridge | **`517` pytest (`424` security) + `8/8` unittest · `0` mypy/ruff** | Strict `mypy` across `12` source files + `100%` AST `--mutate` kill |
+| **Code Quality &amp; Tests** | Core + installer + bridge | **`585` pytest (`492` security) + `8/8` unittest · `0` mypy/ruff** | Strict `mypy` across `12` source files + `100%` AST `--mutate` kill |
 | **GitHub Actions CI &amp; Judge** | Ubuntu `3.10`/`3.12`, Win, macOS | **`4 / 4` CI Green · `10.0 / 10` Judge** | Zero PII, strict LF line endings, SHA-256 lockfile audit |
 
 ---
@@ -167,7 +167,7 @@ python .agents/skills/reliability-kernel/scripts/rk_verify.py --domain writing -
 python .agents/skills/reliability-kernel/scripts/rk_judge.py --workspace . --strict-10 --brief --no-receipt
 ```
 
-*(Verified locally and configured for GitHub Actions CI across **Ubuntu (`3.10` & `3.12`), macOS (`3.12`), and Windows (`3.12`)**: `8/8` stdlib `unittest` OK, `517 passed` `pytest` locally (`424` security; on CI runners without Playwright `5` optional browser specs skip, and `2` symlink specs skip on unprivileged Windows), `11/11` `benchmark_ab` pillars PASS, `0` `mypy --strict` issues across `12` source files, `0` `ruff` / extended `ruff` issues, `rk_discover --mode audit` `PASS`, `install.py --doctor` `HEALTHY`, and `rk_judge.py --full --strict-10` **`10.0/10`**.)*
+*(Verified locally and configured for GitHub Actions CI across **Ubuntu (`3.10` & `3.12`), macOS (`3.12`), and Windows (`3.12`)**: `8/8` stdlib `unittest` OK, `585 passed` `pytest` locally (`492` security; on CI runners without Playwright `5` optional browser specs skip, `1` ffmpeg spec skips if ffmpeg is absent, and `2` symlink specs skip on unprivileged Windows), `11/11` `benchmark_ab` pillars PASS, `0` `mypy --strict` issues across `12` source files, `0` `ruff` / extended `ruff` issues, `rk_discover --mode audit` `PASS`, `install.py --doctor` `HEALTHY`, and `rk_judge.py --full --strict-10` **`10.0/10`**.)*
 
 ---
 

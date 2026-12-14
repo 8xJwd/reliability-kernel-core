@@ -16,6 +16,7 @@ import json
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 from pathlib import Path
@@ -411,6 +412,36 @@ def status_kernel(target: Path) -> dict[str, Any]:
     }
 
 
+def _collect_kernel_lock_targets(target: Path) -> list[Path]:
+    targets: list[Path] = []
+    scripts_dir = target / ".agents" / "skills" / "reliability-kernel" / "scripts"
+    if scripts_dir.is_dir():
+        targets.extend(sorted(scripts_dir.glob("rk_*.py")))
+    for rel in (
+        ".agents/rules/rk-core.md",
+        ".agents/agents/independent-evaluator.md",
+        ".agents/plugins/reliability-kernel/plugin.json",
+        ".rk/capabilities.lock.json",
+        *PLATFORM_FILES.values(),
+    ):
+        p = target / rel
+        if p.exists():
+            targets.append(p)
+    return targets
+
+
+def _set_paths_readonly(paths: list[Path], readonly: bool) -> None:
+    mode = (stat.S_IRUSR | stat.S_IRGRP | stat.S_IROTH) if readonly else (
+        stat.S_IRUSR | stat.S_IWUSR | stat.S_IRGRP | stat.S_IROTH
+    )
+    for p in paths:
+        try:
+            if p.is_file():
+                os.chmod(p, mode)
+        except OSError:
+            pass
+
+
 def install_kernel(
     target: Path,
     platforms: list[str],
@@ -418,10 +449,13 @@ def install_kernel(
     dry_run: bool = False,
     force: bool = False,
     update: bool = False,
+    lock_readonly: bool = False,
 ) -> dict[str, Any]:
     target = target.resolve()
     if not target.exists() and not dry_run:
         target.mkdir(parents=True, exist_ok=True)
+    if not dry_run and (update or force):
+        _set_paths_readonly(_collect_kernel_lock_targets(target), readonly=False)
 
     py_cmd = _detect_py_runner()
     installed: list[str] = []
@@ -631,6 +665,8 @@ def install_kernel(
             raw_lock = lock_file.read_bytes()
             if b"\r\n" in raw_lock:
                 lock_file.write_bytes(raw_lock.replace(b"\r\n", b"\n"))
+        if lock_readonly and proc.returncode == 0:
+            _set_paths_readonly(_collect_kernel_lock_targets(target), readonly=True)
 
     return {
         "status": "dry_run" if dry_run else ("updated" if update else "ok"),
@@ -644,6 +680,7 @@ def install_kernel(
         "mcp_config": mcp_status,
         "mcp_configs": configured_mcp,
         "lock_status": lock_status,
+        "lock_readonly": bool(lock_readonly and not dry_run),
     }
 
 
@@ -658,6 +695,8 @@ def uninstall_kernel(target: Path, dry_run: bool = False) -> dict[str, Any]:
         }
     if not target.exists():
         return {"status": "not_found", "target": target.name, "removed": []}
+    if not dry_run:
+        _set_paths_readonly(_collect_kernel_lock_targets(target), readonly=False)
 
     removed: list[str] = []
     preserved: list[str] = []
@@ -1106,6 +1145,11 @@ def main() -> int:
     )
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--force", action="store_true", help="Overwrite existing hook/config files")
+    parser.add_argument(
+        "--lock-readonly",
+        action="store_true",
+        help="Apply OS read-only permissions (0444) to installed hook configs, lockfile, and rk_*.py scripts",
+    )
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--status", action="store_true", help="Inspect installation status in target")
     mode.add_argument("--doctor", action="store_true", help="Diagnose environment, tools, and lockfile health")
@@ -1150,6 +1194,7 @@ def main() -> int:
         dry_run=args.dry_run,
         force=args.force,
         update=args.update,
+        lock_readonly=args.lock_readonly,
     )
     print(json.dumps(res, indent=2, ensure_ascii=False))
     return 0 if res["lock_status"] in ("PASS", "dry_run") else 1
