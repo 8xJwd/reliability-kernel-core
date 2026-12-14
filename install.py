@@ -67,6 +67,7 @@ RK_GITIGNORE_ENTRIES: list[str] = [
     ".rk/requirements.json",
     ".rk/stop_loop.json",
     ".rk/judge_report.json",
+    ".rk/KERNEL_TAMPERED",
     ".agents/.rk/",
 ]
 
@@ -898,6 +899,7 @@ def uninstall_kernel(target: Path, dry_run: bool = False) -> dict[str, Any]:
             "requirements.json",
             "stop_loop.json",
             "judge_report.json",
+            "KERNEL_TAMPERED",
         }
         if not dry_run:
             for item in list(rk_dir.iterdir()):
@@ -1029,6 +1031,40 @@ def doctor_kernel(target: Path) -> dict[str, Any]:
             "core kernel remains functional."
         )
 
+    windows_python3_warning = False
+    if os.name == "nt" and target.resolve() != REPO_ROOT.resolve():
+        py3_path = shutil.which("python3") or ""
+        py3_missing_or_stub = (not py3_path) or ("WindowsApps" in py3_path)
+        if py3_missing_or_stub:
+            for plat in workspace.get("platforms_installed") or []:
+                rel_h = PLATFORM_FILES.get(str(plat))
+                if not rel_h:
+                    continue
+                hp = target / rel_h
+                if hp.is_file():
+                    raw_h = hp.read_text(encoding="utf-8", errors="ignore")
+                    if plat == "copilot":
+                        try:
+                            doc_c = json.loads(raw_h)
+                            ps_vals = [
+                                str(item.get("powershell", ""))
+                                for ev_list in (doc_c.get("hooks") or {}).values()
+                                if isinstance(ev_list, list)
+                                for item in ev_list
+                                if isinstance(item, dict)
+                            ]
+                            if any("python3 " in v for v in ps_vals):
+                                windows_python3_warning = True
+                        except Exception:
+                            pass
+                    elif "python3 " in raw_h:
+                        windows_python3_warning = True
+            if windows_python3_warning:
+                recommendations.append(
+                    "Windows hook configs reference 'python3'; re-run install.py "
+                    "--target . --update --platforms all to normalize hooks to 'python'."
+                )
+
     overall_ok = py_ok and git_ok and lock_healthy
     return {
         "status": "ok",
@@ -1040,6 +1076,7 @@ def doctor_kernel(target: Path) -> dict[str, Any]:
         "core_tools": core_tools,
         "optional_tools": optional_tools,
         "workspace": workspace,
+        "windows_python3_warning": windows_python3_warning,
         "lockfile_audit": {
             "lock_present": lock_path.is_file(),
             "lf_ok": lf_ok,

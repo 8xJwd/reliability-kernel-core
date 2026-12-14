@@ -9,10 +9,13 @@ from __future__ import annotations
 import argparse
 import importlib
 import io
+import ipaddress
 import json
 import os
+import socket
 import subprocess
 import sys
+import urllib.parse
 from pathlib import Path
 from typing import Any
 
@@ -105,26 +108,55 @@ TOOLS_SPEC: list[dict[str, Any]] = [
 ]
 
 
+def _is_non_public_ip(ip_str: str) -> bool:
+    try:
+        ip = ipaddress.ip_address(ip_str.strip("[]"))
+    except ValueError:
+        return False
+    check_ip = getattr(ip, "ipv4_mapped", None) or ip
+    return bool(
+        check_ip.is_private
+        or check_ip.is_loopback
+        or check_ip.is_link_local
+        or check_ip.is_reserved
+        or check_ip.is_multicast
+        or check_ip.is_unspecified
+        or str(check_ip) == "100.100.100.200"
+    )
+
+
 def _validate_target(ws: Path, target: str, allow_urls: bool = False) -> str | None:
     if not target:
         return None
-    norm = target.replace("\\", "/")
     rk_gate = _load_sibling("rk_gate")
-    if rk_gate.SECRET_PATH_PATTERNS.search(norm):
-        return f"Blocked access to protected secret path: {target}"
-    if allow_urls and target.startswith(("http://", "https://")):
-        low_u = target.lower()
-        if any(
-            h in low_u
-            for h in ("169.254.169.254", "metadata.google.internal", "100.100.100.200")
-        ):
-            return f"Blocked SSRF access to cloud metadata endpoint: {target}"
+    low_t = target.strip().lower()
+    if low_t.startswith(("http://", "https://")):
+        if not allow_urls:
+            return f"URL target not allowed for file mode: {target}"
+        url_err = rk_gate._check_url_security("WebFetch", {"url": target})
+        if url_err:
+            return str(url_err)
+        parsed = urllib.parse.urlparse(target.strip())
+        host = (parsed.hostname or "").strip()
+        if host:
+            try:
+                infos = socket.getaddrinfo(host, None)
+                for _fam, _st, _pr, _cn, sockaddr in infos:
+                    ip_raw = str(sockaddr[0]).split("%", 1)[0]
+                    if _is_non_public_ip(ip_raw):
+                        return f"Blocked SSRF resolved private/loopback IP ({ip_raw}) for: {target}"
+            except OSError:
+                pass
         return None
-    if target.startswith("file://"):
-        return "Use workspace-relative paths instead of raw file:// URIs."
+    if low_t.startswith(("file://", "ftp://", "gopher://", "dict://", "data:", "javascript:")):
+        return "Use workspace-relative paths instead of unsafe URIs."
     ws_real = ws.resolve()
     p = Path(target)
     cand = p.resolve() if p.is_absolute() else (ws_real / p).resolve()
+    norm = target.replace("\\", "/")
+    cand_posix = cand.as_posix()
+    if rk_gate._is_secret_path_str(norm) or rk_gate._is_secret_path_str(cand_posix):
+        return f"Blocked access to protected secret path: {target}"
     if not cand.is_relative_to(ws_real):
         return f"Target escapes workspace root: {target}"
     return None

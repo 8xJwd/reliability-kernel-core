@@ -15,6 +15,7 @@ import io
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -978,18 +979,35 @@ def apply_lockfile(manifest: dict[str, Any], lock_path: Path, write_lock: bool) 
             }
 
     local_lock_path = lock_path.with_name("capabilities.local.lock.json")
+    tamper_flag = lock_path.with_name("KERNEL_TAMPERED")
+    gate_path = (
+        ws_root
+        / ".agents"
+        / "skills"
+        / "reliability-kernel"
+        / "scripts"
+        / "rk_gate.py"
+    )
+    gate_sha = (
+        "sha256:" + hashlib.sha256(gate_path.read_bytes()).hexdigest()
+        if gate_path.is_file()
+        else None
+    )
 
     if write_lock:
         ts = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-        ws_lock_doc = {
+        ws_lock_doc: dict[str, Any] = {
             "schema_version": "1.0.0",
             "locked_at_utc": ts,
             "entries": ws_entries,
             "quarantined": ws_quarantined,
         }
+        if gate_sha:
+            ws_lock_doc["gate_sha256"] = gate_sha
         _atomic_write_text(
             lock_path, json.dumps(ws_lock_doc, indent=2, sort_keys=True) + "\n"
         )
+        tamper_flag.unlink(missing_ok=True)
         if manifest.get("scan_scope", "all") == "all":
             local_lock_doc = {
                 "schema_version": "1.0.0",
@@ -1008,16 +1026,21 @@ def apply_lockfile(manifest: dict[str, Any], lock_path: Path, write_lock: bool) 
 
     locked: dict[str, Any] = {}
     locked_q: dict[str, Any] = {}
+    locked_gate_sha = ""
     for lp in (lock_path, local_lock_path):
         if lp.is_file():
             ldata = load_json_safe(lp)
             e = ldata.get("entries", {})
             q = ldata.get("quarantined", {})
+            if lp == lock_path and isinstance(ldata.get("gate_sha256"), str):
+                locked_gate_sha = str(ldata["gate_sha256"])
             if isinstance(e, dict):
                 locked.update(e)
             if isinstance(q, dict):
                 locked_q.update(q)
     drift = False
+    if locked_gate_sha and gate_sha and locked_gate_sha != gate_sha:
+        drift = True
 
     for sk in manifest["skills"]:
         if _verify_lock_entry(
@@ -1066,7 +1089,29 @@ def apply_lockfile(manifest: dict[str, Any], lock_path: Path, write_lock: bool) 
         ):
             drift = True
 
+    if drift:
+        ts_d = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        _atomic_write_text(
+            tamper_flag,
+            json.dumps(
+                {
+                    "reason": "lockfile_drift_detected",
+                    "detected_at_utc": ts_d,
+                },
+                indent=2,
+            )
+            + "\n",
+        )
+
     return drift
+
+
+def _quote_hook_script_path(full_script: str) -> str:
+    if re.search(r"[^A-Za-z0-9_@%+=:,./ -]", full_script):
+        return shlex.quote(full_script)
+    if " " in full_script:
+        return f'"{full_script}"' if os.name == "nt" else shlex.quote(full_script)
+    return full_script
 
 
 def _rewrite_command_paths(node: Any, abs_posix: str, py_cmd: str) -> Any:
@@ -1078,10 +1123,8 @@ def _rewrite_command_paths(node: Any, abs_posix: str, py_cmd: str) -> Any:
         for k, v in node.items():
             if k in ("command", "bash", "powershell") and isinstance(v, str):
                 s = script_suffix_rx.sub(
-                    lambda m: (
-                        f'"{abs_posix}/.agents/skills/reliability-kernel/scripts/{m.group(1)}"'
-                        if " " in abs_posix
-                        else f"{abs_posix}/.agents/skills/reliability-kernel/scripts/{m.group(1)}"
+                    lambda m: _quote_hook_script_path(
+                        f"{abs_posix}/.agents/skills/reliability-kernel/scripts/{m.group(1)}"
                     ),
                     v,
                 )

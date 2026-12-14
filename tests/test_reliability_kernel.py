@@ -135,9 +135,9 @@ def test_spec_budgets_and_valid_manifests() -> None:
 
     lock_text = (REPO_ROOT / ".rk" / "capabilities.lock.json").read_text(encoding="utf-8")
     assert not re.search(r"[A-Za-z]:[/\\\\]", lock_text)
-    home_user = Path.home().name.lower()
-    if len(home_user) >= 3:
-        assert home_user not in lock_text.lower()
+    home_posix = Path.home().as_posix().lower()
+    assert home_posix not in lock_text.lower()
+    assert not re.search(r"(?:/Users/|/home/|[A-Za-z]:[/\\]+Users[/\\]+)", lock_text, re.I)
 
 
 def test_repo_lockfile_matches_kernel_scripts() -> None:

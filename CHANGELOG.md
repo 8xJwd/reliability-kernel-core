@@ -4,6 +4,15 @@ All notable changes to **`reliability-kernel-core`** are documented in this file
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.1.1] - 2026-12-14
+
+### Security
+- **18-Finding Full Audit Closure ([`rk_gate.py`](.agents/skills/reliability-kernel/scripts/rk_gate.py), [`rk_discover.py`](.agents/skills/reliability-kernel/scripts/rk_discover.py), [`rk_mcp.py`](.agents/skills/reliability-kernel/scripts/rk_mcp.py), [`install.py`](install.py))**:
+  - **Fail-Closed Stdin, Exceptions & Size Cap**: `rk_gate.py` now denies empty stdin payloads on `pre_tool` (`exit 2`), wraps `main()` in a fail-closed exception handler, enforces a `20,000`-character command ceiling (`oversized_command`), and eliminates backtracking regexes.
+  - **Active Session Tamper Lockdown**: `rk_discover.py --mode audit` writes `.rk/KERNEL_TAMPERED` upon lockfile drift, and `rk_gate.py` checks both `.rk/KERNEL_TAMPERED` and its own `gate_sha256` hash recorded in `.rk/capabilities.lock.json`; MCP configs (`.mcp.json`, `.agents/mcp_config.json`, `.cursor/mcp.json`) and `.rk/capabilities.manifest.json` are now write/shell-protected.
+  - **DNS/Path/MCP Hardening**: `rk_mcp.py` resolves filesystem paths before secret/escape checks and resolves hostnames against private/loopback/link-local IPs; `rk_gate.py` climbs ancestor directories to find `.rk/` from subdirectory `cwd`s and recursively scans all MCP string arguments.
+  - **Network, Git, `rm`, Symlink & False-Positive Refinements**: Blocked `declare -x`, shell symlinks to `.env`, `xargs rm`, `shutil.rmtree`, `rsync --delete`, workspace-parent `rm`, `git push --mirror` / `:branch`, `nc`/`ncat`/`socat`/`telnet`, `/dev/tcp`, and `sh -c "$(curl ...)"`; allowed `.env.example`/`.sample`/`.template`, sibling `rm -rf ../build`, and non-command mentions of `sudo`/`rm -rf`/`DROP TABLE` in commit messages/echoes; escaped `--mode install-hooks` paths with `shlex.quote`; added `windows_python3_warning` in `--doctor` and fixed username-dependent test assertions.
+
 ## [1.1.0] - 2026-12-14
 
 ### Security

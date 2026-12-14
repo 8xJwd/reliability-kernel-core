@@ -167,7 +167,7 @@ python .agents/skills/reliability-kernel/scripts/rk_verify.py --domain writing -
 python .agents/skills/reliability-kernel/scripts/rk_judge.py --workspace . --strict-10 --brief --no-receipt
 ```
 
-*(Verified locally and configured for GitHub Actions CI across **Ubuntu (`3.10` & `3.12`), macOS (`3.12`), and Windows (`3.12`)**: `8/8` stdlib `unittest` OK, `100 passed` `pytest`, `11/11` `benchmark_ab` pillars PASS, `0` `mypy --strict` issues across `12` source files, `0` `ruff` / extended `ruff` issues, `rk_discover --mode audit` `PASS`, `install.py --doctor` `HEALTHY`, and `rk_judge.py --full --strict-10` **`10.0/10`**.)*
+*(Verified locally and configured for GitHub Actions CI across **Ubuntu (`3.10` & `3.12`), macOS (`3.12`), and Windows (`3.12`)**: `8/8` stdlib `unittest` OK, `431 passed` `pytest` (optional Playwright browser specs skip automatically if Playwright is absent), `11/11` `benchmark_ab` pillars PASS, `0` `mypy --strict` issues across `12` source files, `0` `ruff` / extended `ruff` issues, `rk_discover --mode audit` `PASS`, `install.py --doctor` `HEALTHY`, and `rk_judge.py --full --strict-10` **`10.0/10`**.)*
 
 ---
 

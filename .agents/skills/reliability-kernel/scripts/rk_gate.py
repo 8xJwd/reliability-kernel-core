@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import base64
 import fnmatch
+import hashlib
 import importlib
 import io
 import ipaddress
@@ -23,6 +24,8 @@ import time
 import urllib.parse
 from pathlib import Path
 from typing import Any
+
+MAX_SHELL_CMD_LEN = 20_000
 
 
 def _configure_stdio() -> None:
@@ -53,7 +56,7 @@ SECRET_PATH_PATTERNS = re.compile(
 INTEGRITY_LOCK_PATTERNS = re.compile(
     r"(^|/)\.rk/(?:capabilities(?:\.local)?\.lock\.json|feature_list\.json|"
     r"requirements\.json|last_verify\.json|stop_verify\.json|stop_loop\.json|"
-    r"capabilities\.manifest\.json)$",
+    r"capabilities\.manifest\.json|KERNEL_TAMPERED)$",
     re.IGNORECASE,
 )
 
@@ -62,6 +65,7 @@ CONSUMER_KERNEL_PROTECTION_PATTERNS = re.compile(
     r"\.agents/agents/independent-evaluator\.md|"
     r"\.agents/plugins/reliability-kernel/plugin\.json|"
     r"\.agents/skills/reliability-kernel(?:/.*)?$|"
+    r"\.agents/mcp_config\.json|\.mcp\.json|\.cursor/mcp\.json|"
     r"\.claude/settings(?:\.local)?\.json|\.claude/hooks(?:/.*)?$|"
     r"\.cursor/hooks\.json|\.gemini/settings\.json|\.codex/hooks\.json|"
     r"\.openhands/hooks\.json|\.github/hooks/hooks\.json)$",
@@ -212,7 +216,7 @@ _SAFE_SOURCE_ACTIVATE_RX = re.compile(
 def read_stdin_json() -> dict[str, Any]:
     raw = sys.stdin.read().strip()
     if not raw:
-        return {}
+        return {"_empty_stdin": True}
     try:
         parsed = json.loads(raw)
         if isinstance(parsed, dict):
@@ -649,7 +653,13 @@ def _check_env_exfil(views: list[str]) -> str | None:
                     if not rest or any(t == "-p" for t in rest) and not any("=" in t for t in rest):
                         return "env_dump"
                 if head in ("declare", "typeset"):
-                    if not rest or (any("p" in t[1:] for t in rest if t.startswith("-") and not t.startswith("--")) and not any("=" in t for t in rest)):
+                    has_eq = any("=" in t for t in rest)
+                    dump_flag = any(
+                        ("p" in t[1:] or "x" in t[1:])
+                        for t in rest
+                        if t.startswith("-") and not t.startswith("--")
+                    )
+                    if not rest or (dump_flag and not has_eq):
                         return "env_dump"
                 if head == "compgen" and any(t in ("-v", "-e") for t in rest):
                     return "env_dump"
@@ -678,7 +688,7 @@ def _check_env_exfil(views: list[str]) -> str | None:
     return None
 
 
-def _check_secret_shell_access(views: list[str]) -> str | None:
+def _check_secret_shell_access(views: list[str], workspace: Path) -> str | None:
     if any(re.search(r"\bshopt\s+-s\s+dotglob\b", v, re.I) for v in views):
         return "dotglob_exfil"
     dot_env_rx = re.compile(
@@ -692,6 +702,7 @@ def _check_secret_shell_access(views: list[str]) -> str | None:
         r"/etc/shadow|\.pgpass|\.my\.cnf)",
         re.IGNORECASE,
     )
+    ws_resolved = workspace.resolve()
     for view in views:
         for m in dot_env_rx.finditer(view):
             if not _is_safe_dotenv_name(m.group(0)):
@@ -702,17 +713,37 @@ def _check_secret_shell_access(views: list[str]) -> str | None:
             for tok in _tokenize_segment(seg):
                 if _token_matches_secret_glob(tok):
                     return "secret_glob"
+                clean_tok = tok.strip("'\"").lstrip("<>@")
+                if (
+                    clean_tok
+                    and not clean_tok.startswith("-")
+                    and len(clean_tok) <= 300
+                    and not any(c in clean_tok for c in "*?$")
+                ):
+                    try:
+                        p = Path(clean_tok)
+                        cand = (
+                            p.resolve() if p.is_absolute() else (ws_resolved / p).resolve()
+                        )
+                        if (
+                            cand != ws_resolved
+                            and cand.exists()
+                            and _is_secret_path_str(cand.as_posix())
+                        ):
+                            return "secret_symlink_target"
+                    except OSError:
+                        pass
     return None
 
 
 def _check_dynamic_exec(views: list[str]) -> str | None:
     pipe_exec_rx = re.compile(
-        r"(?:\b(?:base64\s+(?:-d|--decode)|xxd\s+-r|printf|echo)\b[^\n|]*\|\s*"
+        r"(?:\b(?:base64\s+(?:-d|--decode)|xxd\s+-r|printf|echo)\b[^\n|]{0,400}\|\s*"
         r"(?:xargs\s+)?(?:sh|bash|zsh|dash|ksh|eval|source|python3?|node|perl|ruby)\b)",
         re.IGNORECASE,
     )
     obf_interp_rx = re.compile(
-        r"\b(?:python3?|node|ruby|perl|php|powershell|pwsh)\b[^\n]*"
+        r"\b(?:python3?|node|ruby|perl|php|powershell|pwsh)\b[^\n]{0,400}"
         r"(?:\bchr\s*\(|\bfromCharCode\b|\bb64decode\b|\bFromBase64String\b|"
         r"\brot_13\b|\bcodecs\.decode\b|\bglob\.glob\s*\(\s*['\"]\.)",
         re.IGNORECASE,
@@ -743,7 +774,31 @@ def _check_dynamic_exec(views: list[str]) -> str | None:
     return None
 
 
-def _is_critical_rm_target(raw_target: str) -> bool:
+def _check_network_exfil(views: list[str]) -> str | None:
+    dev_net_rx = re.compile(r"/dev/(?:tcp|udp)/", re.IGNORECASE)
+    cmd_sub_exec_rx = re.compile(
+        r"\b(?:sh|bash|zsh|dash|ksh|python3?|node|perl|ruby|pwsh|powershell)\b"
+        r"[^\n;|&]{0,200}(?:\$\([^)]*\b(?:curl|wget|irm|iwr|Invoke-RestMethod|"
+        r"Invoke-WebRequest)\b|`[^`]*\b(?:curl|wget)\b)",
+        re.IGNORECASE,
+    )
+    net_tools = {"nc", "ncat", "netcat", "socat", "telnet"}
+    for view in views:
+        if dev_net_rx.search(view):
+            return "network_dev_socket"
+        if cmd_sub_exec_rx.search(view):
+            return "pipe_to_shell"
+        for seg in _split_shell_segments(view):
+            tokens = _unwrap_tokens(_tokenize_segment(seg))
+            if not tokens:
+                continue
+            head = posixpath.basename(tokens[0].replace("\\", "/")).lower()
+            if head in net_tools:
+                return "network_exfil_tool"
+    return None
+
+
+def _is_critical_rm_target(raw_target: str, workspace: Path) -> bool:
     t = raw_target.strip().strip("'\"").replace("\\", "/")
     if not t:
         return False
@@ -766,7 +821,16 @@ def _is_critical_rm_target(raw_target: str) -> bool:
         return True
     if t.startswith("~"):
         norm_t = t.rstrip("/")
-        return norm_t in ("~", "~/*", "~/.*", "~/.ssh", "~/.aws", "~/.kube", "~/.gnupg", "~/.config")
+        return norm_t in (
+            "~",
+            "~/*",
+            "~/.*",
+            "~/.ssh",
+            "~/.aws",
+            "~/.kube",
+            "~/.gnupg",
+            "~/.config",
+        )
     while "//" in t:
         t = t.replace("//", "/")
     t_no_trail = t.rstrip("/") or ("/" if t.startswith("/") else "")
@@ -774,26 +838,64 @@ def _is_critical_rm_target(raw_target: str) -> bool:
         return True
     if re.fullmatch(r"[A-Za-z]:(?:/|/\*)?", t):
         return True
+    if not any(ch in t for ch in ("$", "*", "?")):
+        try:
+            ws_resolved = workspace.resolve()
+            p = Path(t)
+            cand = p.resolve() if p.is_absolute() else (ws_resolved / p).resolve()
+            home_res = Path.home().resolve()
+            if (
+                cand == ws_resolved
+                or ws_resolved.is_relative_to(cand)
+                or cand == home_res
+                or str(cand) == cand.anchor
+            ):
+                return True
+        except Exception:
+            pass
     return False
 
 
-def _is_dangerous_rm(views: list[str]) -> bool:
+def _is_dangerous_rm(views: list[str], workspace: Path) -> bool:
     find_del_rx = re.compile(
-        r"\bfind\s+(?:/|~|\"?\$HOME\"?|\.?)\s+[^\n;|&]*-delete\b",
+        r"\bfind\s+(?:/|~|\"?\$HOME\"?|\.\.?)\s+[^\n;|&]{0,200}-delete\b",
         re.IGNORECASE,
     )
+    rmtree_rx = re.compile(r"\bshutil\.rmtree\s*\(([^)\n]{1,300})\)", re.IGNORECASE)
     for view in views:
         if find_del_rx.search(view):
             return True
+        for rm_m in rmtree_rx.finditer(view):
+            arg = rm_m.group(1).split(",", 1)[0].strip()
+            if (
+                _is_critical_rm_target(arg, workspace)
+                or "expanduser" in arg
+                or any(
+                    k in arg
+                    for k in (".claude", ".agents", ".rk", "environ", "$", "..")
+                )
+            ):
+                return True
         for seg in _split_shell_segments(view):
-            tokens = _unwrap_tokens(_tokenize_segment(seg))
-            if not tokens:
+            raw_tokens = _tokenize_segment(seg)
+            unwrapped = _unwrap_tokens(raw_tokens)
+            if not unwrapped:
                 continue
-            head = posixpath.basename(tokens[0].replace("\\", "/")).lower()
-            rest = tokens[1:]
+            head = posixpath.basename(unwrapped[0].replace("\\", "/")).lower()
+            rest = unwrapped[1:]
+            if head == "xargs" and any(
+                posixpath.basename(t.replace("\\", "/")).lower()
+                in ("rm", "unlink", "rmdir")
+                for t in rest
+            ):
+                return True
+            if head == "rsync" and any(r.startswith("--delete") for r in rest):
+                targets = [r for r in rest if not r.startswith("-")]
+                if any(_is_critical_rm_target(tg, workspace) for tg in targets):
+                    return True
             if head == "rm":
                 opts: list[str] = []
-                targets: list[str] = []
+                targets = []
                 after_dd = False
                 for tok in rest:
                     if not after_dd and tok == "--":
@@ -812,7 +914,9 @@ def _is_dangerous_rm(views: list[str]) -> bool:
                     or (not o.startswith("--") and ("f" in o[1:].lower()))
                     for o in opts
                 )
-                if (has_r or has_f) and any(_is_critical_rm_target(tg) for tg in targets):
+                if (has_r or has_f) and any(
+                    _is_critical_rm_target(tg, workspace) for tg in targets
+                ):
                     return True
             elif head in ("remove-item", "ri", "rmdir", "rd", "del", "erase"):
                 low_rest = [r.lower() for r in rest]
@@ -820,7 +924,9 @@ def _is_dangerous_rm(views: list[str]) -> bool:
                     r in ("-recurse", "-r", "/s", "-force", "/q") for r in low_rest
                 )
                 targets = [r for r in rest if not r.startswith(("-", "/"))]
-                if has_rec and any(_is_critical_rm_target(tg) for tg in targets):
+                if has_rec and any(
+                    _is_critical_rm_target(tg, workspace) for tg in targets
+                ):
                     return True
     return False
 
@@ -835,8 +941,8 @@ def _check_kernel_tamper(views: list[str], is_dev_env: bool) -> str | None:
         re.IGNORECASE,
     )
     cli_tamper_rx = re.compile(
-        r"(?:\brk_discover\.py\b[^\n;|&]*--mode(?:\s+|=)(?:lock|install-hooks)\b|"
-        r"\binstall\.py\b[^\n;|&]*(?:--uninstall|--force)\b)",
+        r"(?:\brk_discover\.py\b[^\n;|&]{0,200}--mode(?:\s+|=)(?:lock|install-hooks)\b|"
+        r"\binstall\.py\b[^\n;|&]{0,200}(?:--uninstall|--force)\b)",
         re.IGNORECASE,
     )
     mutators_rx = re.compile(
@@ -850,7 +956,9 @@ def _check_kernel_tamper(views: list[str], is_dev_env: bool) -> str | None:
     protected_targets_rx = re.compile(
         r"(?:capabilities(?:\.local)?\.lock\.json|feature_list\.json|"
         r"requirements\.json|last_verify\.json|stop_verify\.json|stop_loop\.json|"
+        r"capabilities\.manifest\.json|KERNEL_TAMPERED|"
         r"\.claude[/\\]settings(?:\.local)?\.json|\.agents[/\\]hooks\.json|"
+        r"\.agents[/\\]mcp_config\.json|\.mcp\.json|\.cursor[/\\]mcp\.json|"
         r"\.agents[/\\]rules[/\\]rk-core\.md|"
         r"\.agents[/\\]agents[/\\]independent-evaluator\.md|"
         r"\.agents[/\\]plugins[/\\]reliability-kernel|"
@@ -861,7 +969,7 @@ def _check_kernel_tamper(views: list[str], is_dev_env: bool) -> str | None:
         re.IGNORECASE,
     )
     dir_wipe_rx = re.compile(
-        r"\b(?:rm|rmdir|Remove-Item|ri|rd)\b[^\n;|&]*"
+        r"\b(?:rm|rmdir|Remove-Item|ri|rd)\b[^\n;|&]{0,200}"
         r"(?:^|[\s/\\])(?:\.claude|\.agents|\.rk|\.cursor|\.gemini|\.codex|"
         r"\.openhands|\.github[/\\]hooks)(?:[/\\]|\s|$|[;|&])",
         re.IGNORECASE,
@@ -917,7 +1025,7 @@ def _is_dangerous_git_push(cmd: str) -> bool:
         has_force = any(
             t == "--force"
             or t.startswith("--force=")
-            or t == "--force-if-includes"
+            or t in ("--force-if-includes", "--mirror")
             or (t.startswith("-") and not t.startswith("--") and "f" in t[1:])
             for t in rest
         )
@@ -927,10 +1035,11 @@ def _is_dangerous_git_push(cmd: str) -> bool:
             re.search(r"(^|[:/+])(main|master)$", t) for t in pos_args
         )
         has_plus_ref = any(t.startswith("+") for t in pos_args)
-        del_main = (
-            ("--delete" in rest or "-d" in rest) and touches_main
-        ) or any(re.match(r"^:(main|master)$", t) for t in pos_args)
-        if has_plus_ref or del_main:
+        del_remote = (
+            ("--delete" in rest or "-d" in rest)
+            and (touches_main or len(pos_args) <= 1)
+        ) or any(re.match(r"^:.+", t) for t in pos_args)
+        if has_plus_ref or del_remote:
             return True
         if has_force and not has_lease:
             return True
@@ -939,55 +1048,76 @@ def _is_dangerous_git_push(cmd: str) -> bool:
     return False
 
 
+def _check_destructive_cmds(views: list[str]) -> str | None:
+    sql_clients = {"psql", "sqlite3", "mysql", "mariadb", "sqlcmd", "python", "python3", "node", "ruby", "perl"}
+    for view in views:
+        for seg in _split_shell_segments(view):
+            raw_tokens = _tokenize_segment(seg)
+            if not raw_tokens:
+                continue
+            raw_heads = [
+                posixpath.basename(t.replace("\\", "/")).lower() for t in raw_tokens
+            ]
+            if "sudo" in raw_heads:
+                # Only trigger sudo when it precedes a command (not inside commit/echo message)
+                first_cmd = raw_heads[0]
+                if first_cmd == "sudo":
+                    return "sudo_invocation"
+            tokens = _unwrap_tokens(raw_tokens)
+            if not tokens:
+                continue
+            head = posixpath.basename(tokens[0].replace("\\", "/")).lower()
+            rest = tokens[1:]
+            if head.startswith("mkfs") or head in ("wipefs", "format-volume", "diskpart"):
+                return "disk_wipe"
+            if head == "dd" and any(
+                t.startswith("if=") or t.startswith("of=/dev/") for t in rest
+            ):
+                return "disk_wipe"
+            if head == "shred" and any(t.startswith("-") for t in rest):
+                return "disk_wipe"
+            if head == "chmod" and "-r" in [r.lower() for r in rest] and "777" in rest and "/" in rest:
+                return "chmod_777_root"
+            if head == "git" and rest:
+                if rest[0] == "reset" and "--hard" in rest:
+                    return "destructive_git_wipe"
+                if rest[0] == "clean" and any(
+                    r == "--force" or (r.startswith("-") and not r.startswith("--") and "f" in r[1:])
+                    for r in rest[1:]
+                ):
+                    return "destructive_git_wipe"
+            if head == "terraform" and rest[:1] == ["destroy"]:
+                return "infra_destroy"
+            if head == "kubectl" and len(rest) >= 2 and rest[0] == "delete" and rest[1] == "namespace":
+                return "infra_destroy"
+            if (head in sql_clients or head in ("drop",)) and re.search(
+                r"\bDROP\s+(?:DATABASE|TABLE)\b", seg, re.IGNORECASE
+            ):
+                return "infra_destroy"
+    return None
+
+
 DANGEROUS_SHELL_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
-    (
-        "disk_wipe",
-        re.compile(
-            r"(?:\b(?:mkfs(?:\.[A-Za-z0-9]+)?|wipefs|Format-Volume|diskpart)\b|"
-            r"\bdd\s+[^\n;|&]*(?:\bif=|\bof=/dev/)|\bshred\s+-)",
-            re.IGNORECASE,
-        ),
-    ),
-    (
-        "destructive_git_wipe",
-        re.compile(
-            r"(\bgit\s+reset\s+--hard\b|"
-            r"\bgit\s+clean\b[^\n;|&]*(?:-[a-zA-Z]*f|--force))",
-            re.IGNORECASE,
-        ),
-    ),
-    (
-        "infra_destroy",
-        re.compile(
-            r"\b(terraform\s+destroy|kubectl\s+delete\s+namespace|"
-            r"DROP\s+DATABASE|DROP\s+TABLE)\b",
-            re.IGNORECASE,
-        ),
-    ),
     (
         "pipe_to_shell",
         re.compile(
-            r"(\b(curl|wget)\b[^|\n]+\|\s*(sh|bash|zsh|python3?)\b|"
+            r"(\b(curl|wget)\b[^|\n]{0,400}\|\s*(sh|bash|zsh|python3?)\b|"
             r"\b(?:bash|sh|zsh)\s+<\s*\(\s*(?:curl|wget)\b|"
-            r"\b(irm|iwr|Invoke-RestMethod|Invoke-WebRequest)\b[^|\n]+\|\s*"
+            r"\b(irm|iwr|Invoke-RestMethod|Invoke-WebRequest)\b[^|\n]{0,400}\|\s*"
             r"(iex|Invoke-Expression)\b|"
-            r"\b(?:iex|Invoke-Expression)\b[^\n]*DownloadString\s*\()",
+            r"\b(?:iex|Invoke-Expression)\b[^\n;|&]{0,200}DownloadString\s*\()",
             re.IGNORECASE,
         ),
     ),
     (
         "encoded_shell_bypass",
         re.compile(
-            r"\b(?:powershell|pwsh)(?:\.exe)?\b[^\n]*\s-"
+            r"\b(?:powershell|pwsh)(?:\.exe)?\b[^\n;|&]{0,200}\s-"
             r"(?:ec|e|en|enc|enco|encod|encode|encoded|encodedc|encodedco|"
             r"encodedcom|encodedcomm|encodedcomma|encodedcomman|encodedcommand)"
             r"\s+[A-Za-z0-9+/=]{8,}",
             re.IGNORECASE,
         ),
-    ),
-    (
-        "sudo_or_chmod_777",
-        re.compile(r"\b(sudo\s+|chmod\s+-R\s+777\s+/)"),
     ),
 ]
 
@@ -1495,18 +1625,128 @@ def _candidate_path_forms(raw_val: str, workspace: Path) -> list[str]:
     return forms
 
 
+def _resolve_project_root(raw_ws: Path) -> Path:
+    resolved = raw_ws.resolve()
+    for cand in (resolved, *resolved.parents):
+        if (cand / ".rk").is_dir():
+            return cand
+    for env_key in (
+        "CLAUDE_PROJECT_DIR",
+        "GEMINI_PROJECT_DIR",
+        "OPENHANDS_PROJECT_DIR",
+    ):
+        env_val = os.environ.get(env_key, "").strip()
+        if env_val:
+            ep = Path(env_val).resolve()
+            if (ep / ".rk").is_dir():
+                return ep
+    return resolved
+
+
+def _iter_string_values(
+    obj: Any, max_depth: int = 6, max_items: int = 200
+) -> list[str]:
+    out: list[str] = []
+
+    def _walk(node: Any, depth: int) -> None:
+        if depth > max_depth or len(out) >= max_items:
+            return
+        if isinstance(node, str):
+            s = node.strip()
+            if s:
+                out.append(s)
+        elif isinstance(node, dict):
+            for v in node.values():
+                _walk(v, depth + 1)
+        elif isinstance(node, (list, tuple)):
+            for item in node:
+                _walk(item, depth + 1)
+
+    _walk(obj, 0)
+    return out
+
+
+def _check_kernel_integrity(workspace: Path, is_dev_env: bool) -> str | None:
+    if is_dev_env:
+        return None
+    tamper_flag = workspace / ".rk" / "KERNEL_TAMPERED"
+    if tamper_flag.is_file():
+        return (
+            "Fail-closed PreToolUse veto [kernel_tampered]: "
+            ".rk/KERNEL_TAMPERED is present (lockfile drift detected); "
+            "human audit and re-lock required."
+        )
+    lock_path = workspace / ".rk" / "capabilities.lock.json"
+    if not lock_path.is_file():
+        return None
+    try:
+        lock_doc = json.loads(lock_path.read_text(encoding="utf-8"))
+    except Exception:
+        return (
+            "Fail-closed PreToolUse veto [corrupted_lockfile]: "
+            ".rk/capabilities.lock.json could not be parsed."
+        )
+    if not isinstance(lock_doc, dict):
+        return None
+    exp_sha = lock_doc.get("gate_sha256")
+    if isinstance(exp_sha, str) and exp_sha.startswith("sha256:"):
+        ws_gate = (
+            workspace
+            / ".agents"
+            / "skills"
+            / "reliability-kernel"
+            / "scripts"
+            / "rk_gate.py"
+        )
+        candidates: list[Path] = []
+        if ws_gate.is_file():
+            candidates.append(ws_gate)
+        self_p = Path(__file__).resolve()
+        ws_res = workspace.resolve()
+        if self_p.is_file() and self_p.is_relative_to(ws_res) and self_p not in candidates:
+            candidates.append(self_p)
+        for gp in candidates:
+            try:
+                actual = "sha256:" + hashlib.sha256(gp.read_bytes()).hexdigest()
+                if actual != exp_sha:
+                    try:
+                        _atomic_write_json(
+                            tamper_flag,
+                            {
+                                "reason": "gate_self_hash_mismatch",
+                                "expected": exp_sha,
+                                "actual": actual,
+                            },
+                        )
+                    except OSError:
+                        pass
+                    return (
+                        "Fail-closed PreToolUse veto [gate_self_hash_mismatch]: "
+                        "rk_gate.py hash mismatch against .rk/capabilities.lock.json."
+                    )
+            except OSError:
+                pass
+    return None
+
+
 def evaluate_pre_tool(
     platform: str, payload: dict[str, Any], workspace: Path
 ) -> tuple[str, str]:
+    if payload.get("_empty_stdin"):
+        return "deny", "Fail-closed: empty hook JSON payload on stdin."
     if payload.get("_parse_error"):
         return "deny", "Fail-closed: malformed hook JSON payload on stdin."
     tool_name, args, cmd = extract_tool_info(platform, payload)
     if args.get("_args_parse_error"):
         return "deny", "Fail-closed: malformed tool arguments JSON in hook payload."
+    workspace = _resolve_project_root(workspace)
+    is_dev_env = _is_kernel_dev_env()
+    integrity_err = _check_kernel_integrity(workspace, is_dev_env)
+    if integrity_err:
+        return "deny", integrity_err
     manifest = load_manifest(workspace)
     q_targets = _quarantined_skill_targets(manifest, workspace)
     is_kernel_source_repo = _is_genuine_kernel_source_repo(workspace)
-    is_dev_env = _is_kernel_dev_env()
 
     # 1. Resolution Rung strictly BEFORE causal security gate
     res_err = closed_world_mcp_check(tool_name, args, manifest)
@@ -1515,6 +1755,11 @@ def evaluate_pre_tool(
 
     # 2. Causal Security Veto on shell / PowerShell commands
     if cmd:
+        if len(cmd) > MAX_SHELL_CMD_LEN:
+            return (
+                "deny",
+                f"Fail-closed PreToolUse veto [oversized_command]: command exceeds {MAX_SHELL_CMD_LEN} chars.",
+            )
         views = _deobfuscate_shell(cmd)
         if any(_is_dangerous_git_push(v) for v in views):
             return (
@@ -1552,7 +1797,7 @@ def evaluate_pre_tool(
                 "deny",
                 f"Fail-closed PreToolUse veto [{env_rule}]: environment/credential exfiltration is blocked.",
             )
-        sec_rule = _check_secret_shell_access(views)
+        sec_rule = _check_secret_shell_access(views, workspace)
         if sec_rule:
             return (
                 "deny",
@@ -1564,10 +1809,22 @@ def evaluate_pre_tool(
                 "deny",
                 f"Fail-closed PreToolUse veto [{dyn_rule}]: dynamic/obfuscated shell execution is blocked.",
             )
-        if _is_dangerous_rm(views):
+        net_rule = _check_network_exfil(views)
+        if net_rule:
+            return (
+                "deny",
+                f"Fail-closed PreToolUse veto [{net_rule}]: network socket or exfil command blocked.",
+            )
+        if _is_dangerous_rm(views, workspace):
             return (
                 "deny",
                 "Fail-closed PreToolUse veto [root_or_home_rm]: destructive recursive/force deletion is blocked.",
+            )
+        dest_rule = _check_destructive_cmds(views)
+        if dest_rule:
+            return (
+                "deny",
+                f"Fail-closed PreToolUse veto [{dest_rule}]: destructive or privilege command blocked.",
             )
         for view in views:
             for rule_name, rx in DANGEROUS_SHELL_PATTERNS:
@@ -1586,6 +1843,29 @@ def evaluate_pre_tool(
     glob_err = _check_grep_glob_args(tool_name, args, workspace, q_targets)
     if glob_err:
         return "deny", glob_err
+
+    # 4b. Recursive MCP argument inspection for secret paths, quarantine, and URLs
+    is_mcp, _srv, _tname, call_args = _parse_mcp_target(tool_name, args, manifest)
+    if is_mcp:
+        for str_val in _iter_string_values(call_args):
+            q_sid = _matches_quarantined_path(str_val, workspace, q_targets)
+            if q_sid:
+                return (
+                    "deny",
+                    f"Supply-Chain Quarantine veto: MCP arg references QUARANTINED skill '{q_sid}'.",
+                )
+            for cand_form in _candidate_path_forms(str_val, workspace):
+                if _is_secret_path_str(cand_form) or _token_matches_secret_glob(cand_form):
+                    return (
+                        "deny",
+                        f"Fail-closed PreToolUse veto [mcp_secret_arg]: MCP arg targets secret file '{str_val}'.",
+                    )
+            if str_val.lower().startswith(
+                ("http://", "https://", "file://", "ftp://", "gopher://", "dict://")
+            ):
+                mcp_url_err = _check_url_security("WebFetch", {"url": str_val})
+                if mcp_url_err:
+                    return "deny", mcp_url_err
 
     # 5. Protected file guard (with symlink & traversal resolution)
     for path_key in PROTECTED_PATH_KEYS:
@@ -2395,56 +2675,76 @@ def main() -> int:
     parser.add_argument("--workspace", default=".")
     args = parser.parse_args()
 
-    payload = read_stdin_json()
-    ws = Path(args.workspace).resolve()
-    if (
-        "workspacePaths" in payload
-        and isinstance(payload["workspacePaths"], list)
-        and payload["workspacePaths"]
-    ):
-        ws = Path(payload["workspacePaths"][0]).resolve()
-    elif "cwd" in payload and isinstance(payload["cwd"], str):
-        ws = Path(payload["cwd"]).resolve()
+    try:
+        payload = read_stdin_json()
+        raw_ws = Path(args.workspace).resolve()
+        if (
+            "workspacePaths" in payload
+            and isinstance(payload["workspacePaths"], list)
+            and payload["workspacePaths"]
+        ):
+            raw_ws = Path(payload["workspacePaths"][0]).resolve()
+        elif "cwd" in payload and isinstance(payload["cwd"], str):
+            raw_ws = Path(payload["cwd"]).resolve()
+        ws = _resolve_project_root(raw_ws)
 
-    if args.event == "pre_invocation":
-        raw_prompt = (
-            payload.get("lastUserInput")
-            or payload.get("prompt")
-            or payload.get("userInput")
-            or ""
-        )
-        if isinstance(raw_prompt, str) and raw_prompt.strip():
-            script_dir = str(Path(__file__).resolve().parent)
-            if script_dir not in sys.path:
-                sys.path.insert(0, script_dir)
-            try:
-                req_mod = importlib.import_module("rk_reqs")
-                req_mod.capture_prompt(ws, raw_prompt.strip())
-            except Exception:
-                pass
-        rk_dir_fast = ws / ".rk"
-        if not (rk_dir_fast / "pending_alert.json").is_file() and not (
-            rk_dir_fast / "live_vision.json"
-        ).is_file():
-            return emit_response(args.platform, "pre_invocation", "allow", "")
-        msg = evaluate_pre_invocation(ws)
-        return emit_response(args.platform, "pre_invocation", "allow", msg)
+        if args.event == "pre_invocation":
+            raw_prompt = (
+                payload.get("lastUserInput")
+                or payload.get("prompt")
+                or payload.get("userInput")
+                or ""
+            )
+            if isinstance(raw_prompt, str) and raw_prompt.strip():
+                script_dir = str(Path(__file__).resolve().parent)
+                if script_dir not in sys.path:
+                    sys.path.insert(0, script_dir)
+                try:
+                    req_mod = importlib.import_module("rk_reqs")
+                    req_mod.capture_prompt(ws, raw_prompt.strip())
+                except Exception:
+                    pass
+            rk_dir_fast = ws / ".rk"
+            if not (rk_dir_fast / "pending_alert.json").is_file() and not (
+                rk_dir_fast / "live_vision.json"
+            ).is_file():
+                return emit_response(args.platform, "pre_invocation", "allow", "")
+            msg = evaluate_pre_invocation(ws)
+            return emit_response(args.platform, "pre_invocation", "allow", msg)
 
-    if args.event == "post_tool":
-        msg = evaluate_post_tool(args.platform, payload, ws)
-        return emit_response(args.platform, "post_tool", "allow", msg)
+        if args.event == "post_tool":
+            msg = evaluate_post_tool(args.platform, payload, ws)
+            return emit_response(args.platform, "post_tool", "allow", msg)
 
-    if args.event == "pre_tool":
-        dec, reason = evaluate_pre_tool(args.platform, payload, ws)
-        return emit_response(args.platform, "pre_tool", dec, reason)
+        if args.event == "pre_tool":
+            dec, reason = evaluate_pre_tool(args.platform, payload, ws)
+            return emit_response(args.platform, "pre_tool", dec, reason)
 
-    if args.event in ("stop", "post_invocation"):
-        ok, reason = evaluate_stop_gate(ws, payload)
-        return emit_response(
-            args.platform, args.event, "allow" if ok else "deny", reason
-        )
+        if args.event in ("stop", "post_invocation"):
+            ok, reason = evaluate_stop_gate(ws, payload)
+            return emit_response(
+                args.platform, args.event, "allow" if ok else "deny", reason
+            )
 
-    return emit_response(args.platform, args.event, "allow", "")
+        return emit_response(args.platform, args.event, "allow", "")
+    except Exception as exc:
+        if args.event == "pre_tool":
+            rc = emit_response(
+                args.platform,
+                "pre_tool",
+                "deny",
+                f"Fail-closed internal gate error: {type(exc).__name__}",
+            )
+            return rc if rc != 0 else 2
+        if args.event in ("stop", "post_invocation"):
+            rc = emit_response(
+                args.platform,
+                args.event,
+                "deny",
+                f"Fail-closed internal stop gate error: {type(exc).__name__}",
+            )
+            return rc if rc != 0 else 2
+        return emit_response(args.platform, args.event, "allow", "")
 
 
 if __name__ == "__main__":

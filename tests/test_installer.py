@@ -456,9 +456,9 @@ def test_v02_installer_doctor_healthy_and_degraded(tmp_path: Path) -> None:
     assert doc_ok["lockfile_audit"]["audit_status"] == "PASS"
     assert doc_ok["lockfile_audit"]["lf_ok"] is True
     assert str(tmp_path) not in p_ok.stdout
-    home_name = Path.home().name
-    if len(home_name) >= 3:
-        assert home_name.lower() not in p_ok.stdout.lower()
+    home_posix = Path.home().as_posix().lower()
+    assert home_posix not in p_ok.stdout.lower()
+    assert str(Path.home()).lower() not in p_ok.stdout.lower()
 
     lock_p = ws / ".rk" / "capabilities.lock.json"
     lock_p.write_bytes(lock_p.read_bytes().replace(b"\n", b"\r\n"))
