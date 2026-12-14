@@ -467,6 +467,24 @@ def _judge_security(
         )
 
     # 3. Supply-chain capability audit & cross-platform LF parity on locked files
+    tamper_flag = ws / ".rk" / "KERNEL_TAMPERED"
+    if tamper_flag.is_file():
+        _add_defect(
+            scores,
+            defects,
+            defect_id="SEC-KERNEL-TAMPERED",
+            pillar=pillar,
+            severity="high",
+            deduction=3.0,
+            target=".rk/KERNEL_TAMPERED",
+            message=(
+                ".rk/KERNEL_TAMPERED marker present (runtime drift or tamper detected)."
+            ),
+            fix_hint=(
+                "Audit workspace hook/script integrity and re-lock via "
+                "rk_discover.py --mode lock --scope workspace --workspace ."
+            ),
+        )
     lock_path = ws / ".rk" / "capabilities.lock.json"
     skills_dir = ws / ".agents" / "skills"
     discover = _discover_script()

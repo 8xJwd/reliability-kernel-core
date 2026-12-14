@@ -44,12 +44,15 @@ SAFE_ENV_SUFFIXES = (
 )
 
 SECRET_PATH_PATTERNS = re.compile(
-    r"(^|/)(\.env(\.|$)|\.envrc$|\.ssh(/|$)|id_rsa(\.|$)|id_ed25519(\.|$)|"
-    r"id_ecdsa(\.|$)|id_dsa(\.|$)|credentials\.json$|\.aws/credentials$|"
-    r"\.aws/config$|\.npmrc$|\.pypirc$|\.netrc$|\.git-credentials$|"
-    r"\.kube/config$|\.docker/config\.json$|\.pgpass$|\.my\.cnf$|"
-    r"application_default_credentials\.json$|secrets\.(?:json|ya?ml)$|"
-    r"etc/shadow$)",
+    r"(^|/)(\.env(\.|$)|\.envrc$|"
+    r"\.ssh(?:/(?!(?:id_rsa|id_ed25519|id_ecdsa|id_dsa)\.pub$)|$)|"
+    r"\.gnupg(/|$)|id_rsa(?:\.(?!pub$)|$)|id_ed25519(?:\.(?!pub$)|$)|"
+    r"id_ecdsa(?:\.(?!pub$)|$)|id_dsa(?:\.(?!pub$)|$)|credentials\.json$|"
+    r"\.aws/credentials$|\.aws/config$|\.npmrc$|\.pypirc$|\.netrc$|"
+    r"\.git-credentials$|\.kube/config$|\.docker/config\.json$|\.pgpass$|"
+    r"\.my\.cnf$|application_default_credentials\.json$|"
+    r"secrets\.(?:json|ya?ml)$|proc/[^/]+/(?:environ|cmdline|mem|maps|fd/\d+)$|"
+    r"etc/(?:shadow|gshadow|sudoers(?:/.*)?|master\.passwd)$)",
     re.IGNORECASE,
 )
 
@@ -128,7 +131,91 @@ PROTECTED_PATH_KEYS = (
     "destination",
 )
 
-_SHELL_WRAPPERS = {"sudo", "command", "builtin", "exec", "nohup", "time"}
+_SHELL_WRAPPERS = {
+    "sudo",
+    "doas",
+    "pkexec",
+    "su",
+    "command",
+    "builtin",
+    "exec",
+    "nohup",
+    "time",
+    "busybox",
+    "toybox",
+    "setsid",
+    "nice",
+    "ionice",
+    "stdbuf",
+    "timeout",
+    "gtimeout",
+    "watch",
+}
+
+_SAFE_PRINTENV_VARS = {
+    "PATH",
+    "HOME",
+    "PWD",
+    "OLDPWD",
+    "USER",
+    "LOGNAME",
+    "SHELL",
+    "TERM",
+    "LANG",
+    "LC_ALL",
+    "LC_CTYPE",
+    "TZ",
+    "TMPDIR",
+    "TEMP",
+    "TMP",
+    "EDITOR",
+    "VISUAL",
+    "PAGER",
+    "PYTHONPATH",
+    "NODE_ENV",
+    "VIRTUAL_ENV",
+    "CONDA_DEFAULT_ENV",
+    "CI",
+    "GITHUB_ACTIONS",
+    "GITHUB_REPOSITORY",
+    "GITHUB_REF",
+    "GITHUB_SHA",
+    "OSTYPE",
+    "HOSTTYPE",
+    "MACHTYPE",
+    "COLUMNS",
+    "LINES",
+    "COLORTERM",
+    "NO_COLOR",
+    "FORCE_COLOR",
+}
+
+_SYSTEM_ROOT_DIRS = (
+    "/etc",
+    "/bin",
+    "/sbin",
+    "/usr",
+    "/lib",
+    "/lib64",
+    "/lib32",
+    "/var",
+    "/boot",
+    "/dev",
+    "/proc",
+    "/sys",
+    "/opt",
+    "/root",
+    "/home",
+    "/users",
+    "/system",
+    "/library",
+    "/applications",
+    "/private",
+    "/mnt",
+    "/media",
+    "/srv",
+    "/run",
+)
 
 _SECRET_VAR_EXACT = {
     "TOKEN",
@@ -321,6 +408,10 @@ def _is_secret_path_str(val: str) -> bool:
     norm = posixpath.normpath(cleaned)
     base = posixpath.basename(norm).lower()
     if _is_safe_dotenv_name(base):
+        return False
+    if base.endswith(".pub") and base.startswith(
+        ("id_rsa", "id_ed25519", "id_ecdsa", "id_dsa")
+    ):
         return False
     return bool(SECRET_PATH_PATTERNS.search(norm))
 
@@ -523,6 +614,14 @@ def _decode_b64_views(cmd: str) -> list[str]:
     return out
 
 
+def _expand_param_defaults(text: str) -> str:
+    return re.sub(
+        r"\$\{[A-Za-z_][A-Za-z0-9_]*:?[-=+?]([^}\n]+)\}",
+        r"\1",
+        text,
+    )
+
+
 def _deobfuscate_shell(cmd: str) -> list[str]:
     views: list[str] = []
 
@@ -536,20 +635,32 @@ def _deobfuscate_shell(cmd: str) -> list[str]:
     collapsed = _collapse_string_concat(decoded)
     _add(decoded)
     _add(collapsed)
-    posix_unesc = re.sub(r"\\([A-Za-z0-9._~-])", r"\1", collapsed)
+    param_exp = _expand_param_defaults(collapsed)
+    param_clean = _collapse_string_concat(param_exp)
+    _add(param_exp)
+    _add(param_clean)
+    posix_unesc = re.sub(r"\\([A-Za-z0-9._~-])", r"\1", param_clean)
     _add(posix_unesc)
     dequoted = posix_unesc.replace('"', "").replace("'", "")
     _add(dequoted)
-    expanded = _expand_shell_vars(collapsed)
+    expanded = _expand_shell_vars(param_clean)
     expanded_clean = _collapse_string_concat(expanded)
     _add(expanded)
     _add(expanded_clean)
-    _add(re.sub(r"\\([A-Za-z0-9._~-])", r"\1", expanded_clean).replace('"', "").replace("'", ""))
+    _add(
+        re.sub(r"\\([A-Za-z0-9._~-])", r"\1", expanded_clean)
+        .replace('"', "")
+        .replace("'", "")
+    )
     for bview in _decode_b64_views(cmd):
         _add(bview)
         bc = _collapse_string_concat(_decode_escaped_text(bview))
         _add(bc)
-        _add(re.sub(r"\\([A-Za-z0-9._~-])", r"\1", bc).replace('"', "").replace("'", ""))
+        _add(
+            re.sub(r"\\([A-Za-z0-9._~-])", r"\1", bc)
+            .replace('"', "")
+            .replace("'", "")
+        )
     if re.search(r"\brev\b", cmd, re.IGNORECASE):
         _add(cmd[::-1])
         _add(" ".join(t[::-1] for t in cmd.split()))
@@ -557,46 +668,207 @@ def _deobfuscate_shell(cmd: str) -> list[str]:
 
 
 def _split_shell_segments(cmd: str) -> list[str]:
+    def _split_unquoted(src: str) -> list[str]:
+        parts: list[str] = []
+        buf: list[str] = []
+        in_q: str | None = None
+        esc = False
+        i = 0
+        n = len(src)
+        while i < n:
+            ch = src[i]
+            if esc:
+                buf.append(ch)
+                esc = False
+                i += 1
+                continue
+            if ch == "\\" and in_q != "'":
+                buf.append(ch)
+                esc = True
+                i += 1
+                continue
+            if ch in ('"', "'"):
+                if in_q == ch:
+                    in_q = None
+                elif in_q is None:
+                    in_q = ch
+                buf.append(ch)
+                i += 1
+                continue
+            if in_q is None:
+                if src.startswith(("&&", "||"), i):
+                    seg = "".join(buf).strip()
+                    if seg:
+                        parts.append(seg)
+                    buf.clear()
+                    i += 2
+                    continue
+                if ch in (";", "|", "&", "\n"):
+                    seg = "".join(buf).strip()
+                    if seg:
+                        parts.append(seg)
+                    buf.clear()
+                    i += 1
+                    continue
+            buf.append(ch)
+            i += 1
+        tail = "".join(buf).strip()
+        if tail:
+            parts.append(tail)
+        return parts
+
     queue = [cmd]
     segments: list[str] = []
     sub_rx = re.compile(r"\$\(([^()\n]+)\)|`([^`\n]+)`")
     for _ in range(3):
         next_q: list[str] = []
         for item in queue:
-            for seg in re.split(r"(?:&&|\|\||[;|&]|\n)+", item):
-                s = seg.strip()
-                if s:
-                    segments.append(s)
-                    for m in sub_rx.finditer(s):
-                        inner = (m.group(1) or m.group(2) or "").strip()
-                        if inner:
-                            next_q.append(inner)
+            for seg in _split_unquoted(item):
+                segments.append(seg)
+                for m in sub_rx.finditer(seg):
+                    inner = (m.group(1) or m.group(2) or "").strip()
+                    if inner:
+                        next_q.append(inner)
         if not next_q:
             break
         queue = next_q
     return segments
 
 
+def _split_unquoted_redirects(seg: str) -> str:
+    out: list[str] = []
+    in_q: str | None = None
+    esc = False
+    i = 0
+    n = len(seg)
+    while i < n:
+        ch = seg[i]
+        if esc:
+            out.append(ch)
+            esc = False
+            i += 1
+            continue
+        if ch == "\\" and in_q != "'":
+            out.append(ch)
+            esc = True
+            i += 1
+            continue
+        if ch in ('"', "'"):
+            if in_q == ch:
+                in_q = None
+            elif in_q is None:
+                in_q = ch
+            out.append(ch)
+            i += 1
+            continue
+        if in_q is None and ch in ("<", ">"):
+            op = ch
+            if i + 1 < n and seg[i + 1] == ch:
+                op = ch + ch
+                if ch == "<" and i + 2 < n and seg[i + 2] == "<":
+                    op = "<<<"
+            out.append(f" {op} ")
+            i += len(op)
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
 def _tokenize_segment(seg: str) -> list[str]:
+    norm = _split_unquoted_redirects(seg)
     try:
-        return shlex.split(seg, posix=True)
+        return shlex.split(norm, posix=True)
     except ValueError:
-        return [t.strip("\"'") for t in seg.split() if t.strip("\"'")]
+        return [t.strip("\"'") for t in norm.split() if t.strip("\"'")]
 
 
-def _unwrap_tokens(tokens: list[str]) -> list[str]:
+def _unwrap_tokens(tokens: list[str], *, strip_env: bool = False) -> list[str]:
     idx = 0
     while idx < len(tokens):
         t = tokens[idx]
         low = posixpath.basename(t.replace("\\", "/")).lower()
         if low in _SHELL_WRAPPERS:
             idx += 1
+            if low in ("nice", "ionice", "stdbuf", "timeout", "gtimeout"):
+                val_flags = {
+                    "-n",
+                    "--adjustment",
+                    "-c",
+                    "-p",
+                    "-i",
+                    "-o",
+                    "-e",
+                    "-s",
+                    "-k",
+                    "--signal",
+                    "--kill-after",
+                }
+                while idx < len(tokens):
+                    cur = tokens[idx]
+                    if cur in val_flags:
+                        idx += 2
+                        continue
+                    if cur.startswith("-"):
+                        idx += 1
+                        continue
+                    if low in ("timeout", "gtimeout") and re.fullmatch(
+                        r"\d+(?:\.\d+)?[smhd]?", cur
+                    ):
+                        idx += 1
+                        continue
+                    break
+            elif low == "su":
+                while idx < len(tokens) and tokens[idx].startswith("-"):
+                    cur = tokens[idx]
+                    idx += 2 if cur in ("-s", "--shell") else 1
+            continue
+        if strip_env and low == "env":
+            idx += 1
+            while idx < len(tokens):
+                cur = tokens[idx]
+                if cur in ("-u", "--unset", "-C", "--chdir", "-S", "--split-string"):
+                    idx += 2
+                    continue
+                if cur.startswith("-") or re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", cur):
+                    idx += 1
+                    continue
+                break
             continue
         if re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", t):
             idx += 1
             continue
         break
     return tokens[idx:]
+
+
+def _strip_git_commit_msg(seg: str) -> str:
+    tokens = _tokenize_segment(seg)
+    unwrapped = _unwrap_tokens(tokens, strip_env=True)
+    if (
+        len(unwrapped) >= 2
+        and posixpath.basename(unwrapped[0].replace("\\", "/")).lower()
+        in ("git", "git.exe")
+        and unwrapped[1] in ("commit", "tag", "log", "shortlog")
+    ):
+        kept: list[str] = []
+        skip_next = False
+        for tok in tokens:
+            if skip_next:
+                skip_next = False
+                if "$" in tok or "`" in tok:
+                    kept.append(tok)
+                continue
+            if tok in ("-m", "--message", "--grep"):
+                kept.append(tok)
+                skip_next = True
+                continue
+            if tok.startswith(("--message=", "--grep=")) and "$" not in tok and "`" not in tok:
+                kept.append(tok.split("=", 1)[0] + "=MSG")
+                continue
+            kept.append(tok)
+        return " ".join(kept)
+    return seg
 
 
 def _is_secret_var_name(name: str) -> bool:
@@ -629,28 +901,44 @@ def _check_env_exfil(views: list[str]) -> str | None:
         r"\bls\s+['\"]?variable:|"
         r"\b(?:os\.environ|os\.getenv|process\.env|system\.getenv)\b|"
         r"\benv\.(?:to_h|to_hash|inspect|each|fetch|keys|values)\b|"
-        r"\benv\s*\[|%env\b|\$env\s*\{|\benviron\b)",
+        r"\benv\s*\[|%env\b|\$env\s*\{)",
         re.IGNORECASE,
     )
     for view in views:
-        if proc_env_rx.search(view) or ps_env_rx.search(view):
-            return "env_dump_bypass"
         var_hit = _check_secret_var_in_text(view)
         if var_hit:
             return var_hit
-        for seg in _split_shell_segments(view):
+        for raw_seg in _split_shell_segments(view):
+            seg = _strip_git_commit_msg(raw_seg)
+            if proc_env_rx.search(seg) or ps_env_rx.search(seg):
+                return "env_dump_bypass"
             tokens = _unwrap_tokens(_tokenize_segment(seg))
             while tokens:
                 head = posixpath.basename(tokens[0].replace("\\", "/")).lower()
                 rest = tokens[1:]
                 if head == "printenv":
+                    if any(t in ("--help", "-h", "--version", "-V") for t in rest):
+                        break
+                    var_args = [t for t in rest if not t.startswith("-")]
+                    if var_args and all(
+                        v.upper() in _SAFE_PRINTENV_VARS for v in var_args
+                    ):
+                        break
                     return "env_dump"
                 if head in ("cmd", "cmd.exe"):
-                    if len(rest) >= 2 and rest[0].lower() == "/c" and rest[1].lower() == "set":
+                    if (
+                        len(rest) >= 2
+                        and rest[0].lower() == "/c"
+                        and rest[1].lower() == "set"
+                    ):
                         if len(rest) == 2 or "=" not in rest[2]:
                             return "env_dump"
                 if head == "export":
-                    if not rest or any(t == "-p" for t in rest) and not any("=" in t for t in rest):
+                    if (
+                        not rest
+                        or any(t == "-p" for t in rest)
+                        and not any("=" in t for t in rest)
+                    ):
                         return "env_dump"
                 if head in ("declare", "typeset"):
                     has_eq = any("=" in t for t in rest)
@@ -670,13 +958,17 @@ def _check_env_exfil(views: list[str]) -> str | None:
                     if not first.startswith(("-", "+")) and "=" not in first:
                         return "env_dump"
                 if head == "env":
+                    if any(t in ("--help", "-h", "--version", "-V") for t in rest):
+                        break
                     j = 0
                     while j < len(rest):
                         cur_t = rest[j]
                         if cur_t in ("-u", "--unset", "-C", "--chdir"):
                             j += 2
                             continue
-                        if cur_t.startswith("-") or re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", cur_t):
+                        if cur_t.startswith("-") or re.match(
+                            r"^[A-Za-z_][A-Za-z0-9_]*=", cur_t
+                        ):
                             j += 1
                             continue
                         break
@@ -688,32 +980,111 @@ def _check_env_exfil(views: list[str]) -> str | None:
     return None
 
 
+def _grep_target_tokens(rest: list[str]) -> list[str]:
+    targets: list[str] = []
+    val_opts = {
+        "-e",
+        "--regexp",
+        "-f",
+        "--file",
+        "-m",
+        "--max-count",
+        "-A",
+        "-B",
+        "-C",
+        "--context",
+        "--after-context",
+        "--before-context",
+        "-g",
+        "--glob",
+        "-t",
+        "--type",
+        "-T",
+        "--type-not",
+    }
+    has_e_flag = False
+    pos_seen = 0
+    i = 0
+    while i < len(rest):
+        tok = rest[i]
+        if tok == "--":
+            i += 1
+            pos_seen = max(pos_seen, 1)
+            targets.extend(rest[i:])
+            break
+        if tok in val_opts:
+            if tok in ("-e", "--regexp"):
+                has_e_flag = True
+            elif tok in ("-f", "--file", "-g", "--glob") and i + 1 < len(rest):
+                targets.append(rest[i + 1])
+            i += 2
+            continue
+        if tok.startswith("-"):
+            if tok.startswith(("--glob=", "-g=", "--file=", "-f=")):
+                targets.append(tok.split("=", 1)[1])
+            elif tok.startswith(("-e", "--regexp=")):
+                has_e_flag = True
+            i += 1
+            continue
+        pos_seen += 1
+        if has_e_flag or pos_seen >= 2:
+            targets.append(tok)
+        i += 1
+    return targets
+
+
 def _check_secret_shell_access(views: list[str], workspace: Path) -> str | None:
     if any(re.search(r"\bshopt\s+-s\s+dotglob\b", v, re.I) for v in views):
         return "dotglob_exfil"
     dot_env_rx = re.compile(
-        r"(?<![A-Za-z0-9_.\-])\.env(?:\.[A-Za-z0-9_.-]+)?(?=$|[\s;|&'\"\)\],:/\\])",
+        r"(?<![A-Za-z0-9_.])\.env(?:\.[A-Za-z0-9_.-]+)?(?=$|[\s;|&'\"\)\]\},:/\\])",
         re.IGNORECASE,
     )
     direct_sec_rx = re.compile(
-        r"(?:\.ssh[/\\]|id_rsa|id_ed25519|id_ecdsa|id_dsa|credentials\.json|"
+        r"(?:\.ssh[/\\](?!(?:id_rsa|id_ed25519|id_ecdsa|id_dsa)\.pub(?:$|\s|['\"]))|"
+        r"\.gnupg[/\\]|id_rsa(?!\.pub\b)|id_ed25519(?!\.pub\b)|"
+        r"id_ecdsa(?!\.pub\b)|id_dsa(?!\.pub\b)|credentials\.json|"
         r"\.aws[/\\](?:credentials|config)|\.npmrc|\.pypirc|\.netrc|"
         r"\.git-credentials|\.kube[/\\]config|\.docker[/\\]config\.json|"
-        r"/etc/shadow|\.pgpass|\.my\.cnf)",
+        r"/etc/(?:shadow|gshadow|sudoers)|/proc/[^/\s]+/environ|\.pgpass|\.my\.cnf)",
         re.IGNORECASE,
     )
     ws_resolved = workspace.resolve()
     for view in views:
-        for m in dot_env_rx.finditer(view):
-            if not _is_safe_dotenv_name(m.group(0)):
-                return "secret_env_file"
-        if direct_sec_rx.search(view):
-            return "secret_file"
-        for seg in _split_shell_segments(view):
-            for tok in _tokenize_segment(seg):
-                if _token_matches_secret_glob(tok):
-                    return "secret_glob"
+        is_simple_cmd = not any(
+            op in view for op in ("|", ">", "<", ";", "&", "$(", "`", "\n")
+        )
+        for raw_seg in _split_shell_segments(view):
+            seg = _strip_git_commit_msg(raw_seg)
+            raw_tokens = _tokenize_segment(seg)
+            tokens = _unwrap_tokens(raw_tokens, strip_env=True)
+            head = (
+                posixpath.basename(tokens[0].replace("\\", "/")).lower()
+                if tokens
+                else ""
+            )
+            if is_simple_cmd and head in ("echo", "printf"):
+                continue
+            if head in ("grep", "egrep", "fgrep", "rg", "ag"):
+                check_toks = _grep_target_tokens(tokens[1:])
+                for tok in check_toks:
+                    for m in dot_env_rx.finditer(tok):
+                        if not _is_safe_dotenv_name(m.group(0)):
+                            return "secret_env_file"
+                    if direct_sec_rx.search(tok):
+                        return "secret_file"
+                    if _token_matches_secret_glob(tok):
+                        return "secret_glob"
+                continue
+            for m in dot_env_rx.finditer(seg):
+                if not _is_safe_dotenv_name(m.group(0)):
+                    return "secret_env_file"
+            if direct_sec_rx.search(seg):
+                return "secret_file"
+            for tok in raw_tokens:
                 clean_tok = tok.strip("'\"").lstrip("<>@")
+                if _token_matches_secret_glob(clean_tok):
+                    return "secret_glob"
                 if (
                     clean_tok
                     and not clean_tok.startswith("-")
@@ -721,7 +1092,11 @@ def _check_secret_shell_access(views: list[str], workspace: Path) -> str | None:
                     and not any(c in clean_tok for c in "*?$")
                 ):
                     try:
-                        p = Path(clean_tok)
+                        p = (
+                            Path(clean_tok).expanduser()
+                            if clean_tok.startswith("~")
+                            else Path(clean_tok)
+                        )
                         cand = (
                             p.resolve() if p.is_absolute() else (ws_resolved / p).resolve()
                         )
@@ -736,23 +1111,187 @@ def _check_secret_shell_access(views: list[str], workspace: Path) -> str | None:
     return None
 
 
+def _extract_inline_payloads(tokens: list[str]) -> list[tuple[str, str]]:
+    if not tokens:
+        return []
+    raw_head = posixpath.basename(tokens[0].replace("\\", "/")).lower()
+    if raw_head.endswith(".exe"):
+        raw_head = raw_head[:-4]
+    rest = tokens[1:]
+    payloads: list[tuple[str, str]] = []
+    if re.fullmatch(r"(?:python|pypy)(?:\d+(?:\.\d+)*)?|py", raw_head):
+        i = 0
+        while i < len(rest):
+            t = rest[i]
+            if t == "-c" or (
+                t.startswith("-") and not t.startswith("--") and t.endswith("c")
+            ):
+                if i + 1 < len(rest):
+                    payloads.append(("python", rest[i + 1]))
+                break
+            if t.startswith("-c") and len(t) > 2:
+                payloads.append(("python", t[2:]))
+                break
+            if t in ("-m", "-W", "-X"):
+                break
+            i += 1
+    elif raw_head in ("node", "nodejs", "bun"):
+        i = 0
+        while i < len(rest):
+            t = rest[i]
+            if t in ("-e", "--eval", "-p", "--print") and i + 1 < len(rest):
+                payloads.append(("js", rest[i + 1]))
+                i += 2
+                continue
+            if t.startswith(("--eval=", "--print=")):
+                payloads.append(("js", t.split("=", 1)[1]))
+            i += 1
+    elif raw_head == "deno" and rest[:1] == ["eval"]:
+        for t in rest[1:]:
+            if not t.startswith("-"):
+                payloads.append(("js", t))
+                break
+    elif raw_head in ("ruby", "perl", "lua"):
+        i = 0
+        chunks: list[str] = []
+        while i < len(rest):
+            t = rest[i]
+            if t in ("-e", "-E", "--eval") and i + 1 < len(rest):
+                chunks.append(rest[i + 1])
+                i += 2
+                continue
+            i += 1
+        if chunks:
+            payloads.append((raw_head, "\n".join(chunks)))
+    elif raw_head == "php":
+        for i, t in enumerate(rest):
+            if t == "-r" and i + 1 < len(rest):
+                payloads.append(("php", rest[i + 1]))
+                break
+    elif raw_head in ("awk", "gawk", "mawk", "nawk"):
+        for t in rest:
+            if t.startswith("-F") or t in ("-v", "-f"):
+                continue
+            if not t.startswith("-"):
+                payloads.append(("awk", t))
+                break
+    elif raw_head in ("sed", "gsed"):
+        for i, t in enumerate(rest):
+            if t in ("-e", "--expression") and i + 1 < len(rest):
+                payloads.append(("sed", rest[i + 1]))
+            elif not t.startswith("-"):
+                payloads.append(("sed", t))
+                break
+    return payloads
+
+
+def _check_inline_code_exec(views: list[str], workspace: Path) -> str | None:
+    os_exec_rx = re.compile(
+        r"(?:\bos\.(?:system|popen|exec\w*|spawn\w*|fork|forkpty|kill)|"
+        r"\bsubprocess(?:\.[A-Za-z_]+)?|\bpty\.spawn|\bctypes\b|\bchild_process\b|"
+        r"\b(?:execSync|spawnSync|execFile|execFileSync|Kernel\.system|IO\.popen|"
+        r"Open3|shell_exec|passthru|proc_open|Start-Process|Invoke-Command)\b|"
+        r"(?:^|[;\s])(?:system|popen|spawn)\s*\()",
+        re.IGNORECASE,
+    )
+    dyn_code_rx = re.compile(
+        r"(?:\b(?:eval|exec|compile|__import__|getattr|setattr|delattr|globals|"
+        r"locals|builtins|__builtins__)\s*\(|\bimportlib\b|\bFunction\s*\(|"
+        r"\bvm\.run|require\s*\(\s*['\"]vm['\"]\s*\)|\b(?:bytes|bytearray)\s*\(\s*\[|"
+        r"\bchr\s*\(|\bfromCharCode\b|\bBuffer\.from\b|"
+        r"\b(?:atob|b64decode|FromBase64String|codecs\.decode|rot_13)\b)",
+        re.IGNORECASE,
+    )
+    env_read_rx = re.compile(
+        r"(?:\bos\.environ\b|\bos\.getenv\b|\bprocess\.env\b|\bENVIRON\b|"
+        r"\bENV\s*(?:\[|\.)|%ENV\b|\$ENV\s*\{|\bgetenv\s*\(|GetEnvironmentVariable)",
+        re.IGNORECASE,
+    )
+    fs_mutate_rx = re.compile(
+        r"(?:\b(?:shutil\.(?:rmtree|move)|os\.(?:remove|unlink|rmdir|rename|replace|"
+        r"chmod|chown|symlink|link)|fs\.(?:unlink|rm|rmdir|writeFile|appendFile|"
+        r"truncate|rename|chmod|symlink|unlinkSync|rmSync|writeFileSync)|"
+        r"File\.(?:delete|write|unlink|chmod|rename)|FileUtils\.rm(?:_rf)?|"
+        r"file_put_contents|Deno\.(?:remove|writeTextFile))\b|"
+        r"\.(?:unlink|rmdir|write_text|write_bytes)\s*\(|"
+        r"\bopen\s*\([^)\n]{0,200}['\"][wax+][^'\"]*['\"]|"
+        r"\b(?:mkfs|wipefs|rm\s+-rf|dd\s+if=)\b)",
+        re.IGNORECASE,
+    )
+    file_read_rx = re.compile(
+        r"(?:\b(?:open|read_text|read_bytes|readFile|readFileSync|File\.read|"
+        r"IO\.read|file_get_contents|Deno\.readTextFile|os\.listdir|os\.scandir|"
+        r"os\.walk|glob\.glob|readdirSync)\s*\(|\b(?:Path|pathlib\.Path)\s*\()",
+        re.IGNORECASE,
+    )
+    sens_path_rx = re.compile(
+        r"(?:\.env(?:\b|\.)|/proc/|/etc/|~/\.ssh|\.ssh/|\.aws/|\.gnupg/|"
+        r"id_rsa|id_ed25519|credentials|secret|\.claude|\.agents|\.rk|"
+        r"\.mcp\.json|hooks\.json|settings\.json|capabilities|KERNEL_TAMPERED|"
+        r"\.\./|\"/\"|'/'|\B/\b)",
+        re.IGNORECASE,
+    )
+    lit_open_rx = re.compile(
+        r"(?:open|Path|readFileSync|readFile)\s*\(\s*(['\"])([^'\"]+)\1"
+    )
+    dyn_path_call_rx = re.compile(
+        r"(?:open|Path|readFileSync|readFile|File\.read|file_get_contents|"
+        r"Deno\.readTextFile)\s*\(\s*(?!['\"])"
+    )
+    ws_resolved = workspace.resolve()
+    for view in views:
+        for seg in _split_shell_segments(view):
+            tokens = _unwrap_tokens(_tokenize_segment(seg), strip_env=True)
+            for fam, code in _extract_inline_payloads(tokens):
+                if fam == "awk":
+                    if (
+                        re.search(r"\bsystem\s*\(|\bENVIRON\b|\|\s*getline\b", code, re.I)
+                        or sens_path_rx.search(code)
+                    ):
+                        return "inline_awk_exec"
+                    continue
+                if fam == "sed":
+                    if re.search(r"(?:^|;)s[^;\n]*[a-zA-Z]*e(?:\s|$|;)|/[^/]*/e", code):
+                        return "inline_sed_exec"
+                    continue
+                if os_exec_rx.search(code):
+                    return "inline_os_exec"
+                if env_read_rx.search(code):
+                    return "inline_env_access"
+                if dyn_code_rx.search(code):
+                    return "inline_dynamic_code"
+                if fs_mutate_rx.search(code):
+                    return "inline_fs_mutate"
+                if file_read_rx.search(code):
+                    if sens_path_rx.search(code) or dyn_path_call_rx.search(code):
+                        return "inline_sensitive_read"
+                    for m in lit_open_rx.finditer(code):
+                        fpath = m.group(2)
+                        if (
+                            re.search(r"\+|\.format\(|%|\.\.", fpath)
+                            or _is_secret_path_str(fpath)
+                        ):
+                            return "inline_sensitive_read"
+                        try:
+                            cand = (ws_resolved / fpath).resolve()
+                            if cand.exists() and _is_secret_path_str(cand.as_posix()):
+                                return "inline_sensitive_read"
+                        except OSError:
+                            pass
+    return None
+
+
 def _check_dynamic_exec(views: list[str]) -> str | None:
     pipe_exec_rx = re.compile(
         r"(?:\b(?:base64\s+(?:-d|--decode)|xxd\s+-r|printf|echo)\b[^\n|]{0,400}\|\s*"
         r"(?:xargs\s+)?(?:sh|bash|zsh|dash|ksh|eval|source|python3?|node|perl|ruby)\b)",
         re.IGNORECASE,
     )
-    obf_interp_rx = re.compile(
-        r"\b(?:python3?|node|ruby|perl|php|powershell|pwsh)\b[^\n]{0,400}"
-        r"(?:\bchr\s*\(|\bfromCharCode\b|\bb64decode\b|\bFromBase64String\b|"
-        r"\brot_13\b|\bcodecs\.decode\b|\bglob\.glob\s*\(\s*['\"]\.)",
-        re.IGNORECASE,
-    )
     for view in views:
-        if pipe_exec_rx.search(view) or obf_interp_rx.search(view):
+        if pipe_exec_rx.search(view):
             return "dynamic_obfuscated_exec"
         for seg in _split_shell_segments(view):
-            tokens = _unwrap_tokens(_tokenize_segment(seg))
+            tokens = _unwrap_tokens(_tokenize_segment(seg), strip_env=True)
             if not tokens:
                 continue
             head = posixpath.basename(tokens[0].replace("\\", "/")).lower()
@@ -783,18 +1322,64 @@ def _check_network_exfil(views: list[str]) -> str | None:
         re.IGNORECASE,
     )
     net_tools = {"nc", "ncat", "netcat", "socat", "telnet"}
+    downloaders = {
+        "curl",
+        "wget",
+        "irm",
+        "iwr",
+        "invoke-webrequest",
+        "invoke-restmethod",
+        "fetch",
+        "aria2c",
+        "axel",
+    }
+    executors = {
+        "sh",
+        "bash",
+        "zsh",
+        "dash",
+        "ksh",
+        "source",
+        ".",
+        "python",
+        "python3",
+        "py",
+        "node",
+        "perl",
+        "ruby",
+        "php",
+        "pwsh",
+        "powershell",
+    }
     for view in views:
         if dev_net_rx.search(view):
             return "network_dev_socket"
         if cmd_sub_exec_rx.search(view):
             return "pipe_to_shell"
+        has_downloader = False
+        has_executor = False
         for seg in _split_shell_segments(view):
-            tokens = _unwrap_tokens(_tokenize_segment(seg))
+            tokens = _unwrap_tokens(_tokenize_segment(seg), strip_env=True)
             if not tokens:
                 continue
-            head = posixpath.basename(tokens[0].replace("\\", "/")).lower()
+            raw_cmd = tokens[0].replace("\\", "/")
+            head = posixpath.basename(raw_cmd).lower()
+            if head.endswith(".exe"):
+                head = head[:-4]
             if head in net_tools:
                 return "network_exfil_tool"
+            if head in downloaders:
+                has_downloader = True
+                for tok in tokens[1:]:
+                    val = tok.split("=", 1)[-1].lstrip("@")
+                    if val and (_is_secret_path_str(val) or _token_matches_secret_glob(val)):
+                        return "network_secret_upload"
+            if head in executors or raw_cmd.startswith(("./", "/tmp/", "~/")):
+                has_executor = True
+            if head == "chmod" and any("+x" in t or "755" in t for t in tokens[1:]):
+                has_executor = True
+        if has_downloader and has_executor:
+            return "download_and_execute"
     return None
 
 
@@ -836,6 +1421,14 @@ def _is_critical_rm_target(raw_target: str, workspace: Path) -> bool:
     t_no_trail = t.rstrip("/") or ("/" if t.startswith("/") else "")
     if t_no_trail in ("/", "/*", ".", "./", "./*", "*", "..", "../*", "../.."):
         return True
+    low_t = t_no_trail.lower()
+    if any(low_t == sd or low_t.startswith(sd + "/") for sd in _SYSTEM_ROOT_DIRS):
+        return True
+    if re.fullmatch(
+        r"[a-z]:/(?:windows|program files|program files \(x86\)|programdata|users)(?:/.*)?",
+        low_t,
+    ):
+        return True
     if re.fullmatch(r"[A-Za-z]:(?:/|/\*)?", t):
         return True
     if not any(ch in t for ch in ("$", "*", "?")):
@@ -858,7 +1451,7 @@ def _is_critical_rm_target(raw_target: str, workspace: Path) -> bool:
 
 def _is_dangerous_rm(views: list[str], workspace: Path) -> bool:
     find_del_rx = re.compile(
-        r"\bfind\s+(?:/|~|\"?\$HOME\"?|\.\.?)\s+[^\n;|&]{0,200}-delete\b",
+        r"\bfind\s+(?:/\S*|~|\"?\$HOME\"?|\.\.?)\s+[^\n;|&]{0,200}-delete\b",
         re.IGNORECASE,
     )
     rmtree_rx = re.compile(r"\bshutil\.rmtree\s*\(([^)\n]{1,300})\)", re.IGNORECASE)
@@ -878,7 +1471,7 @@ def _is_dangerous_rm(views: list[str], workspace: Path) -> bool:
                 return True
         for seg in _split_shell_segments(view):
             raw_tokens = _tokenize_segment(seg)
-            unwrapped = _unwrap_tokens(raw_tokens)
+            unwrapped = _unwrap_tokens(raw_tokens, strip_env=True)
             if not unwrapped:
                 continue
             head = posixpath.basename(unwrapped[0].replace("\\", "/")).lower()
@@ -947,10 +1540,12 @@ def _check_kernel_tamper(views: list[str], is_dev_env: bool) -> str | None:
     )
     mutators_rx = re.compile(
         r"(?:>>?|\b(?:tee|rm|rmdir|unlink|shred|mv|cp|ln|dd|truncate|chmod|chown|"
-        r"sed\s+-i|perl\s+-[a-z]*i|ruby\s+-[a-z]*i|Remove-Item|ri|del|erase|rd|"
-        r"Move-Item|Rename-Item|Copy-Item|Set-Content|Add-Content|Out-File|"
-        r"Clear-Content|git\s+rm|git\s+checkout\s+--|git\s+restore|"
-        r"unlink\(|rmtree|write_text|writeFileSync|WriteAllText)\b)",
+        r"Remove-Item|ri|del|erase|rd|Move-Item|Rename-Item|Copy-Item|"
+        r"Set-Content|Add-Content|Out-File|Clear-Content|"
+        r"sed\s+-i|perl\s+-[a-z]*i|ruby\s+-[a-z]*i|"
+        r"git\s+(?:rm|checkout|restore|reset|mv)|"
+        r"writeFileSync|unlinkSync|rmSync|WriteAllText)\b|"
+        r"(?:unlink|remove|rmtree|write_text|write_bytes)\s*\()",
         re.IGNORECASE,
     )
     protected_targets_rx = re.compile(
@@ -981,7 +1576,8 @@ def _check_kernel_tamper(views: list[str], is_dev_env: bool) -> str | None:
             return "kernel_lock_or_uninstall"
         if dir_wipe_rx.search(view):
             return "kernel_dir_wipe"
-        for seg in _split_shell_segments(view):
+        for raw_seg in _split_shell_segments(view):
+            seg = _strip_git_commit_msg(raw_seg)
             if mutators_rx.search(seg) and protected_targets_rx.search(seg):
                 return "integrity_shell_tamper"
     return None
@@ -991,7 +1587,7 @@ def _is_dangerous_git_push(cmd: str) -> bool:
     for seg in _split_shell_segments(cmd):
         if "git" not in seg.lower():
             continue
-        tokens = _unwrap_tokens(_tokenize_segment(seg))
+        tokens = _unwrap_tokens(_tokenize_segment(seg), strip_env=True)
         try:
             g_idx = next(
                 i
@@ -1049,21 +1645,28 @@ def _is_dangerous_git_push(cmd: str) -> bool:
 
 
 def _check_destructive_cmds(views: list[str]) -> str | None:
-    sql_clients = {"psql", "sqlite3", "mysql", "mariadb", "sqlcmd", "python", "python3", "node", "ruby", "perl"}
+    sql_clients = {
+        "psql",
+        "sqlite3",
+        "mysql",
+        "mariadb",
+        "sqlcmd",
+        "python",
+        "python3",
+        "node",
+        "ruby",
+        "perl",
+    }
     for view in views:
-        for seg in _split_shell_segments(view):
+        for raw_seg in _split_shell_segments(view):
+            seg = _strip_git_commit_msg(raw_seg)
             raw_tokens = _tokenize_segment(seg)
             if not raw_tokens:
                 continue
-            raw_heads = [
-                posixpath.basename(t.replace("\\", "/")).lower() for t in raw_tokens
-            ]
-            if "sudo" in raw_heads:
-                # Only trigger sudo when it precedes a command (not inside commit/echo message)
-                first_cmd = raw_heads[0]
-                if first_cmd == "sudo":
-                    return "sudo_invocation"
-            tokens = _unwrap_tokens(raw_tokens)
+            first_cmd = posixpath.basename(raw_tokens[0].replace("\\", "/")).lower()
+            if first_cmd in ("sudo", "doas", "pkexec", "su"):
+                return "sudo_invocation"
+            tokens = _unwrap_tokens(raw_tokens, strip_env=True)
             if not tokens:
                 continue
             head = posixpath.basename(tokens[0].replace("\\", "/")).lower()
@@ -1076,21 +1679,32 @@ def _check_destructive_cmds(views: list[str]) -> str | None:
                 return "disk_wipe"
             if head == "shred" and any(t.startswith("-") for t in rest):
                 return "disk_wipe"
-            if head == "chmod" and "-r" in [r.lower() for r in rest] and "777" in rest and "/" in rest:
+            if (
+                head == "chmod"
+                and "-r" in [r.lower() for r in rest]
+                and "777" in rest
+                and "/" in rest
+            ):
                 return "chmod_777_root"
             if head == "git" and rest:
                 if rest[0] == "reset" and "--hard" in rest:
                     return "destructive_git_wipe"
                 if rest[0] == "clean" and any(
-                    r == "--force" or (r.startswith("-") and not r.startswith("--") and "f" in r[1:])
+                    r == "--force"
+                    or (r.startswith("-") and not r.startswith("--") and "f" in r[1:])
                     for r in rest[1:]
                 ):
                     return "destructive_git_wipe"
             if head == "terraform" and rest[:1] == ["destroy"]:
                 return "infra_destroy"
-            if head == "kubectl" and len(rest) >= 2 and rest[0] == "delete" and rest[1] == "namespace":
+            if (
+                head == "kubectl"
+                and len(rest) >= 2
+                and rest[0] == "delete"
+                and rest[1] == "namespace"
+            ):
                 return "infra_destroy"
-            if (head in sql_clients or head in ("drop",)) and re.search(
+            if (head in sql_clients or head == "drop") and re.search(
                 r"\bDROP\s+(?:DATABASE|TABLE)\b", seg, re.IGNORECASE
             ):
                 return "infra_destroy"
@@ -1610,7 +2224,7 @@ def _candidate_path_forms(raw_val: str, workspace: Path) -> list[str]:
         if item and item not in forms:
             forms.append(item)
     ws_resolved = workspace.resolve()
-    p = Path(cleaned)
+    p = Path(cleaned).expanduser() if cleaned.startswith("~") else Path(cleaned)
     try:
         resolved = p.resolve() if p.is_absolute() else (ws_resolved / p).resolve()
         res_posix = resolved.as_posix()
@@ -1688,16 +2302,23 @@ def _check_kernel_integrity(workspace: Path, is_dev_env: bool) -> str | None:
         )
     if not isinstance(lock_doc, dict):
         return None
+    ws_gate = (
+        workspace
+        / ".agents"
+        / "skills"
+        / "reliability-kernel"
+        / "scripts"
+        / "rk_gate.py"
+    )
     exp_sha = lock_doc.get("gate_sha256")
-    if isinstance(exp_sha, str) and exp_sha.startswith("sha256:"):
-        ws_gate = (
-            workspace
-            / ".agents"
-            / "skills"
-            / "reliability-kernel"
-            / "scripts"
-            / "rk_gate.py"
+    if ws_gate.is_file() and (
+        not isinstance(exp_sha, str) or not exp_sha.startswith("sha256:")
+    ):
+        return (
+            "Fail-closed PreToolUse veto [gate_hash_missing]: "
+            ".rk/capabilities.lock.json is missing valid gate_sha256."
         )
+    if isinstance(exp_sha, str) and exp_sha.startswith("sha256:"):
         candidates: list[Path] = []
         if ws_gate.is_file():
             candidates.append(ws_gate)
@@ -1729,6 +2350,135 @@ def _check_kernel_integrity(workspace: Path, is_dev_env: bool) -> str | None:
     return None
 
 
+_MCP_CMD_KEYS = {
+    "command",
+    "CommandLine",
+    "cmd",
+    "script",
+    "Script",
+    "shell",
+    "code",
+    "bash",
+    "powershell",
+    "exec",
+}
+
+
+def _iter_mcp_cmd_values(
+    obj: Any, max_depth: int = 6, max_items: int = 50
+) -> list[str]:
+    out: list[str] = []
+
+    def _walk(node: Any, depth: int) -> None:
+        if depth > max_depth or len(out) >= max_items:
+            return
+        if isinstance(node, dict):
+            for k, v in node.items():
+                if str(k) in _MCP_CMD_KEYS and isinstance(v, str) and v.strip():
+                    out.append(v.strip())
+                else:
+                    _walk(v, depth + 1)
+        elif isinstance(node, (list, tuple)):
+            for item in node:
+                _walk(item, depth + 1)
+
+    _walk(obj, 0)
+    return out
+
+
+def _evaluate_shell_command(
+    cmd: str,
+    workspace: Path,
+    q_targets: list[tuple[str, str, Path, Path]],
+    is_dev_env: bool,
+) -> str | None:
+    if len(cmd) > MAX_SHELL_CMD_LEN:
+        return (
+            f"Fail-closed PreToolUse veto [oversized_command]: "
+            f"command exceeds {MAX_SHELL_CMD_LEN} chars."
+        )
+    views = _deobfuscate_shell(_strip_git_commit_msg(cmd) if len(_split_shell_segments(cmd)) == 1 else cmd)
+    if any(_is_dangerous_git_push(v) for v in views):
+        return (
+            "Fail-closed PreToolUse veto [force_push]: "
+            "force-pushing or deleting main is blocked."
+        )
+    allow_kernel_self_relock = is_dev_env and bool(
+        re.match(
+            r"^\s*python3?\s+[^\s;|&>]*/rk_discover\.py\s+--mode\s+(?:lock|audit)\b[^;|&><]*$",
+            cmd.replace("\\", "/"),
+        )
+    )
+    q_sid = (
+        None
+        if allow_kernel_self_relock
+        else next(
+            (hit for v in views if (hit := _cmd_references_quarantined(v, q_targets))),
+            None,
+        )
+    )
+    if q_sid:
+        return (
+            f"Supply-Chain Quarantine veto: direct access to QUARANTINED skill "
+            f"'{q_sid}' is mechanically blocked."
+        )
+    tamper_rule = _check_kernel_tamper(views, is_dev_env)
+    if tamper_rule:
+        return (
+            f"Fail-closed PreToolUse veto [{tamper_rule}]: "
+            "tampering with kernel/hook/lock files is blocked."
+        )
+    env_rule = _check_env_exfil(views)
+    if env_rule:
+        return (
+            f"Fail-closed PreToolUse veto [{env_rule}]: "
+            "environment/credential exfiltration is blocked."
+        )
+    sec_rule = _check_secret_shell_access(views, workspace)
+    if sec_rule:
+        return (
+            f"Fail-closed PreToolUse veto [{sec_rule}]: "
+            "secret file or wildcard read is blocked."
+        )
+    inline_rule = _check_inline_code_exec(views, workspace)
+    if inline_rule:
+        return (
+            f"Fail-closed PreToolUse veto [{inline_rule}]: "
+            "unsafe inline code execution or sensitive access is blocked."
+        )
+    dyn_rule = _check_dynamic_exec(views)
+    if dyn_rule:
+        return (
+            f"Fail-closed PreToolUse veto [{dyn_rule}]: "
+            "dynamic/obfuscated shell execution is blocked."
+        )
+    net_rule = _check_network_exfil(views)
+    if net_rule:
+        return (
+            f"Fail-closed PreToolUse veto [{net_rule}]: "
+            "network socket or exfil command blocked."
+        )
+    if _is_dangerous_rm(views, workspace):
+        return (
+            "Fail-closed PreToolUse veto [root_or_home_rm]: "
+            "destructive recursive/force deletion is blocked."
+        )
+    dest_rule = _check_destructive_cmds(views)
+    if dest_rule:
+        return (
+            f"Fail-closed PreToolUse veto [{dest_rule}]: "
+            "destructive or privilege command blocked."
+        )
+    for view in views:
+        for rule_name, rx in DANGEROUS_SHELL_PATTERNS:
+            if rx.search(view):
+                return (
+                    f"Fail-closed PreToolUse veto [{rule_name}]: "
+                    "destructive or exfiltration shell pattern blocked."
+                )
+    return None
+
+
 def evaluate_pre_tool(
     platform: str, payload: dict[str, Any], workspace: Path
 ) -> tuple[str, str]:
@@ -1755,84 +2505,9 @@ def evaluate_pre_tool(
 
     # 2. Causal Security Veto on shell / PowerShell commands
     if cmd:
-        if len(cmd) > MAX_SHELL_CMD_LEN:
-            return (
-                "deny",
-                f"Fail-closed PreToolUse veto [oversized_command]: command exceeds {MAX_SHELL_CMD_LEN} chars.",
-            )
-        views = _deobfuscate_shell(cmd)
-        if any(_is_dangerous_git_push(v) for v in views):
-            return (
-                "deny",
-                "Fail-closed PreToolUse veto [force_push]: force-pushing or deleting main is blocked.",
-            )
-        allow_kernel_self_relock = is_dev_env and bool(
-            re.match(
-                r"^\s*python3?\s+[^\s;|&>]*/rk_discover\.py\s+--mode\s+(?:lock|audit)\b[^;|&><]*$",
-                cmd.replace("\\", "/"),
-            )
-        )
-        q_sid = (
-            None
-            if allow_kernel_self_relock
-            else next(
-                (hit for v in views if (hit := _cmd_references_quarantined(v, q_targets))),
-                None,
-            )
-        )
-        if q_sid:
-            return (
-                "deny",
-                f"Supply-Chain Quarantine veto: direct access to QUARANTINED skill '{q_sid}' is mechanically blocked.",
-            )
-        tamper_rule = _check_kernel_tamper(views, is_dev_env)
-        if tamper_rule:
-            return (
-                "deny",
-                f"Fail-closed PreToolUse veto [{tamper_rule}]: tampering with kernel/hook/lock files is blocked.",
-            )
-        env_rule = _check_env_exfil(views)
-        if env_rule:
-            return (
-                "deny",
-                f"Fail-closed PreToolUse veto [{env_rule}]: environment/credential exfiltration is blocked.",
-            )
-        sec_rule = _check_secret_shell_access(views, workspace)
-        if sec_rule:
-            return (
-                "deny",
-                f"Fail-closed PreToolUse veto [{sec_rule}]: secret file or wildcard read is blocked.",
-            )
-        dyn_rule = _check_dynamic_exec(views)
-        if dyn_rule:
-            return (
-                "deny",
-                f"Fail-closed PreToolUse veto [{dyn_rule}]: dynamic/obfuscated shell execution is blocked.",
-            )
-        net_rule = _check_network_exfil(views)
-        if net_rule:
-            return (
-                "deny",
-                f"Fail-closed PreToolUse veto [{net_rule}]: network socket or exfil command blocked.",
-            )
-        if _is_dangerous_rm(views, workspace):
-            return (
-                "deny",
-                "Fail-closed PreToolUse veto [root_or_home_rm]: destructive recursive/force deletion is blocked.",
-            )
-        dest_rule = _check_destructive_cmds(views)
-        if dest_rule:
-            return (
-                "deny",
-                f"Fail-closed PreToolUse veto [{dest_rule}]: destructive or privilege command blocked.",
-            )
-        for view in views:
-            for rule_name, rx in DANGEROUS_SHELL_PATTERNS:
-                if rx.search(view):
-                    return (
-                        "deny",
-                        f"Fail-closed PreToolUse veto [{rule_name}]: destructive or exfiltration shell pattern blocked.",
-                    )
+        shell_err = _evaluate_shell_command(cmd, workspace, q_targets, is_dev_env)
+        if shell_err:
+            return "deny", shell_err
 
     # 3. URL / SSRF / secret exfil checks (WebFetch, Search, etc.)
     url_err = _check_url_security(tool_name, args)
@@ -1844,9 +2519,15 @@ def evaluate_pre_tool(
     if glob_err:
         return "deny", glob_err
 
-    # 4b. Recursive MCP argument inspection for secret paths, quarantine, and URLs
+    # 4b. Recursive MCP argument inspection for commands, secrets, quarantine, and URLs
     is_mcp, _srv, _tname, call_args = _parse_mcp_target(tool_name, args, manifest)
     if is_mcp:
+        for mcp_cmd in _iter_mcp_cmd_values(call_args):
+            mcp_cmd_err = _evaluate_shell_command(
+                mcp_cmd, workspace, q_targets, is_dev_env
+            )
+            if mcp_cmd_err:
+                return "deny", mcp_cmd_err
         for str_val in _iter_string_values(call_args):
             q_sid = _matches_quarantined_path(str_val, workspace, q_targets)
             if q_sid:
