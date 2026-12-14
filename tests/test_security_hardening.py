@@ -1,4 +1,4 @@
-"""Adversarial security hardening suite for reliability-kernel-core (v1.1.1)."""
+"""Adversarial security hardening suite for reliability-kernel-core (v1.0.1)."""
 from __future__ import annotations
 
 import hashlib
