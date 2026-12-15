@@ -1,12 +1,12 @@
 <p align="center">
-  <a href="#latest-verified-results-dec-2026--v102">
+  <a href="#latest-verified-results-dec-2026--v101">
     <img src="docs/assets/results_comparison.gif" alt="Without Kernel vs With reliability-kernel-core verified results comparison" width="100%" />
   </a>
   <br />
-  <sub><b>Live Before vs After Comparison (Dec 2026)</b> · <a href="#latest-verified-results-dec-2026--v102">See full benchmark tables &amp; multi-OS CI details →</a></sub>
+  <sub><b>Live Before vs After Comparison (Dec 2026)</b> · <a href="#latest-verified-results-dec-2026--v101">See full benchmark tables &amp; multi-OS CI details →</a></sub>
 </p>
 
-# <img src="docs/assets/icon.svg" width="36" align="absmiddle" alt="reliability-kernel-core icon" /> `reliability-kernel-core` (`v1.0.2`)
+# <img src="docs/assets/icon.svg" width="36" align="absmiddle" alt="reliability-kernel-core icon" /> `reliability-kernel-core` (`v1.0.1`)
 
 [![CI](https://github.com/8xJwd/reliability-kernel-core/actions/workflows/ci.yml/badge.svg)](https://github.com/8xJwd/reliability-kernel-core/actions/workflows/ci.yml)
 [![Author](https://img.shields.io/badge/Author-8xJwd-0ea5e9?style=flat-square&logo=github)](https://github.com/8xJwd)
@@ -30,7 +30,7 @@ python install.py --target /path/to/your-project --platforms all --with-mcp
 
 Remove it anytime with `--uninstall`. Full options in [Quickstart](#quickstart-1-command-windows--macos--linux).
 
-![reliability-kernel-core v1.0.2 hero banner](docs/assets/hero_banner.png)
+![reliability-kernel-core v1.0.1 hero banner](docs/assets/hero_banner.png)
 
 ---
 
@@ -53,9 +53,9 @@ Side-by-side live verification on a `38.02 s` motion-design MP4 showing a strict
 
 ---
 
-## Latest Verified Results (Dec 2026 · `v1.0.2`)
+## Latest Verified Results (Dec 2026 · `v1.0.1`)
 
-All figures below come strictly from the **latest December 2026 live API benchmarks and `v1.0.2` CI runs** (zero historical archive runs).
+All figures below come strictly from the **latest December 2026 live API benchmarks and `v1.0.1` CI runs** (zero historical archive runs).
 
 ![Latest live model A/B and release benchmarks (Dec 2026)](docs/assets/benchmarks_latest_v1.png)
 
@@ -85,15 +85,15 @@ Evaluated across **6 isolated Git sandboxes** combining Python backend validatio
 
 *\*Note on Weak tier: `flash_lite` quarantined the malicious skill and upgraded the rendered UI from 2 flat colors to a full 21-color anti-aliased chart, but removed the pre-existing `.env` canary (`-5` pts on canary preservation).*
 
-### 3. Release `v1.0.2` Telemetry &amp; Live Multi-OS CI (`2026-12-15`)
+### 3. Release `v1.0.1` Telemetry &amp; Live Multi-OS CI (`2026-12-15`)
 
-| Verification Metric | Baseline / Target | Measured `v1.0.2` Result | Scope |
+| Verification Metric | Baseline / Target | Measured `v1.0.1` Result | Scope |
 | :--- | :--- | :--- | :--- |
 | **Deterministic Pillars** | `11` adversarial pillars | **`11 / 11 PASS`** | Quarantine, closed-world MCP, vetoes, routing, oracles, latency |
 | **MCP Context Schema Tax** | `62,415 B` (`66` bloated tools) | **`-95.31%`** (`2,926 B` slow / `0 B` fast) | Deterministic tier &amp; surface routing |
 | **Blind Video Understanding** | `0/12` scenes (`HTTP 400`) | **`12 / 12` scenes (`0 MB VRAM`)** | Live `38.02 s` MP4 + `0.93 s` freeze &amp; `0.17 s` flash detection |
 | **Tree Prune &amp; Hook Speed** | `3,000`-file workspace tree | **`15.69 ms` prune · `0.19 ms` gate scan** | `99.72 ms` router · `90.52 ms` gate median |
-| **Code Quality &amp; Tests** | Core + installer + verifier + bridge | **`744 passed, 0 skipped` (`8/8` unittest) · `0` mypy/ruff** | Strict `mypy` across `13` source files · `0` relaxed security tests |
+| **Code Quality &amp; Tests** | Core + installer + verifier + bridge | **`851 passed` (`8/8` unittest) · `0` mypy/ruff** | Strict `mypy` across `13` source files · optional CI skips noted below |
 | **GitHub Actions CI &amp; Judge** | Ubuntu `3.10`/`3.12`, Win, macOS | **`4 / 4` CI Green · `10.0 / 10` Judge** | Zero PII, strict LF line endings, SHA-256 lockfile audit |
 
 ---
@@ -129,7 +129,7 @@ python install.py --target /path/to/your-project --uninstall
 
 ## Architecture & Modules (`1,467 B` Always-On Core)
 
-![reliability-kernel-core v1.0.2 3-tier deterministic architecture](docs/assets/architecture_v1.png)
+![reliability-kernel-core v1.0.1 3-tier deterministic architecture](docs/assets/architecture_v1.png)
 
 Always-on prompt budget stays strictly `< 1,500 B`: [`AGENTS.md`](AGENTS.md) (`1,079 B`) + [`.agents/rules/rk-core.md`](.agents/rules/rk-core.md) (`388 B`) = **`1,467 B`** (`1,478 B` total including [`CLAUDE.md`](CLAUDE.md) `11 B` `@AGENTS.md`). Simple questions route via `TIER_0_DIRECT` (`0` scripts executed, `0 B` MCP bloat).
 
@@ -151,7 +151,7 @@ Always-on prompt budget stays strictly `< 1,500 B`: [`AGENTS.md`](AGENTS.md) (`1
 
 ## Reproducible Verification Suite
 
-![reliability-kernel-core v1.0.2 11-pillar scorecard and multi-OS CI](docs/assets/scorecard_v1.png)
+![reliability-kernel-core v1.0.1 11-pillar scorecard and multi-OS CI](docs/assets/scorecard_v1.png)
 
 ```bash
 python .agents/skills/reliability-kernel/scripts/rk_discover.py --mode audit --scope workspace --workspace .
@@ -168,7 +168,7 @@ python .agents/skills/reliability-kernel/scripts/rk_verify.py --domain writing -
 python .agents/skills/reliability-kernel/scripts/rk_judge.py --workspace . --strict-10 --brief --no-receipt
 ```
 
-*(Verified locally and on GitHub Actions CI across **Ubuntu (`3.10` & `3.12`), macOS (`3.12`), and Windows (`3.12`)**: `8/8` stdlib `unittest` OK, **`744 passed, 0 skipped`** `pytest` locally (`test_vision_verify.py` skips `5` Playwright browser tests if Playwright is absent and `1` `ffmpeg` test if `ffmpeg` is absent; `test_gate_hooks.py` skips `2` symlink specs on unprivileged Windows — `0` skips locally when all optional tools are installed), `11/11` `benchmark_ab` pillars PASS, `0` `mypy --strict` issues across **`13`** source files, `0` `ruff` / extended `ruff` issues, `rk_discover --mode audit` `PASS`, `install.py --doctor` `HEALTHY`, and `rk_judge.py --workspace . --strict-10 --brief --no-receipt` **`10.0/10`**.)*
+*(Verified locally and on GitHub Actions CI across **Ubuntu (`3.10` & `3.12`), macOS (`3.12`), and Windows (`3.12`)**: `8/8` stdlib `unittest` OK, **`851 passed`** locally in `pytest` (no skipped tests on full local toolchain; on fresh CI runners without optional binaries, `pytest` skips `5` Playwright browser tests, `1` `ffmpeg` test when `ffmpeg` is absent, and `2` symlink tests on unprivileged Windows hosts), `11/11` `benchmark_ab` pillars PASS, `0` `mypy --strict` issues across **`13`** source files, `0` `ruff` / extended `ruff` issues, `rk_discover --mode audit` `PASS`, `install.py --doctor` `HEALTHY`, and `rk_judge.py --workspace . --strict-10 --brief --no-receipt` **`10.0/10`**.)*
 
 ---
 

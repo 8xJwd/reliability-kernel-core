@@ -1,7 +1,7 @@
 {
   "name": "reliability-kernel",
   "displayName": "Reliability Kernel",
-  "version": "1.0.2",
+  "version": "1.0.1",
   "description": "Adaptive Tier 1 meta-skill with one-shot preflight quarantine, domain quality rubrics, hybrid 3-tier routing, and multi-domain oracle QA.",
   "author": {
     "name": "8xJwd"

@@ -19,6 +19,7 @@ import os
 import posixpath
 import re
 import shlex
+import subprocess
 import sys
 import time
 import unicodedata
@@ -1232,9 +1233,11 @@ def _is_protected_kernel_token(tok: str) -> bool:
 
 
 _SECRET_GREP_PATTERN_RX = re.compile(
-    r"(?:secret|token|api_?key|passwd|password|private_?key|credential|"
+    r"(?:\b(?:key|secret|token|passwd|password|credential|bearer|auth_?token)\b|"
+    r"api_?key|private_?key|secret_?key|access_?key|"
     r"aws_secret|aws_access|openai|anthropic|gemini|deeprelay|github_token|"
-    r"begin\s+(?:rsa|ec|openssh|pgp)|ghp_|github_pat_|sk-|AKIA|"
+    r"begin[^\n]{0,40}private|begin\s+(?:rsa|ec|openssh|pgp)|"
+    r"ghp_|github_pat_|glpat-|xox[baprs]-|sk-|AKIA|"
     r"^\.\*$|^\.\+$|^=$|^\^$)",
     re.IGNORECASE,
 )
@@ -1244,31 +1247,69 @@ def _is_secret_grep_pattern(pat: str) -> bool:
     return bool(pat.strip() and _SECRET_GREP_PATTERN_RX.search(pat.strip()))
 
 
+def _safe_resolve_path(raw: str, workspace: Path) -> tuple[Path | None, bool]:
+    """Resolve raw path safely without crashing on unknown ~user homes.
+
+    Returns (resolved_path, tilde_resolution_failed).
+    """
+    s = _strip_invisible(raw).strip().strip("'\"").lstrip("<>@")
+    if not s:
+        return None, False
+    try:
+        ws_res = workspace.resolve()
+        if s.startswith("~"):
+            p = Path(s).expanduser()
+            if str(p).startswith("~"):
+                return None, True
+            return p.resolve(), False
+        p = Path(s)
+        return (p.resolve() if p.is_absolute() else (ws_res / p).resolve()), False
+    except (RuntimeError, OSError, ValueError):
+        return None, s.startswith("~")
+
+
+def _has_unresolvable_tilde(raw: str, workspace: Path) -> bool:
+    s = _strip_invisible(raw).strip().strip("'\"").lstrip("<>@")
+    if not s.startswith("~"):
+        return False
+    if len(s) > 1 and s[1] not in ("/", "\\"):
+        return True
+    _, tilde_failed = _safe_resolve_path(s, workspace)
+    return tilde_failed
+
+
 def _is_protected_kernel_path(tok: str, workspace: Path) -> bool:
     cleaned = _strip_invisible(tok).strip().strip("'\"").lstrip("<>@")
     if len(cleaned) > 2 and cleaned[:2] in ("-d", "-C") and cleaned[2] in (".", "/", "~", "\\"):
         cleaned = cleaned[2:]
-    if "=" in cleaned and not cleaned.startswith((".", "/", "~")) and "://" not in cleaned:
+    if "=" in cleaned and not cleaned.startswith((".", "/", "~", "$")) and "://" not in cleaned:
         _, rhs = cleaned.split("=", 1)
         if rhs:
             cleaned = rhs.strip().strip("'\"")
-    if _is_protected_kernel_token(cleaned):
-        return True
     norm_s = cleaned.replace("\\", "/")
+    norm_s = re.sub(
+        r"^(?:\$\{PWD\}|\$PWD|\$\(pwd\)|%CD%)/?",
+        "./",
+        norm_s,
+        flags=re.IGNORECASE,
+    )
+    if _is_protected_kernel_token(norm_s):
+        return True
     if not norm_s or norm_s.startswith("-") or any(c in norm_s for c in "*?$"):
+        return False
+    cand, tilde_failed = _safe_resolve_path(norm_s, workspace)
+    if tilde_failed or cand is None:
         return False
     try:
         ws_res = workspace.resolve()
-        p = Path(norm_s).expanduser() if norm_s.startswith("~") else Path(norm_s)
-        cand = p.resolve() if p.is_absolute() else (ws_res / p).resolve()
         if cand.is_relative_to(ws_res):
             rel = cand.relative_to(ws_res).as_posix()
             if rel and _is_protected_kernel_token(rel):
                 return True
         if _is_protected_kernel_token(cand.as_posix()):
             return True
-    except Exception:
-        pass
+    except (RuntimeError, OSError, ValueError):
+        return False
     return False
 
 
@@ -1439,29 +1480,27 @@ def _check_secret_shell_access(views: list[str], workspace: Path) -> str | None:
                 clean_tok = tok.strip("'\"").lstrip("<>@")
                 if _token_matches_secret_glob(clean_tok):
                     return "secret_glob"
+                if clean_tok.startswith("~") and _has_unresolvable_tilde(clean_tok, workspace):
+                    if head not in ("echo", "printf"):
+                        return "unresolvable_home_path"
+                    continue
                 if (
                     clean_tok
                     and not clean_tok.startswith("-")
                     and len(clean_tok) <= 300
                     and not any(c in clean_tok for c in "*?$")
                 ):
-                    try:
-                        p = (
-                            Path(clean_tok).expanduser()
-                            if clean_tok.startswith("~")
-                            else Path(clean_tok)
-                        )
-                        cand = (
-                            p.resolve() if p.is_absolute() else (ws_resolved / p).resolve()
-                        )
-                        if (
-                            cand != ws_resolved
-                            and cand.exists()
-                            and _is_secret_path_str(cand.as_posix())
-                        ):
-                            return "secret_symlink_target"
-                    except OSError:
-                        pass
+                    cand, _ = _safe_resolve_path(clean_tok, workspace)
+                    if cand is not None:
+                        try:
+                            if (
+                                cand != ws_resolved
+                                and cand.exists()
+                                and _is_secret_path_str(cand.as_posix())
+                            ):
+                                return "secret_symlink_target"
+                        except OSError:
+                            pass
     return None
 
 
@@ -1482,41 +1521,11 @@ def _interpreter_family(raw_head: str) -> str | None:
     return None
 
 
-def _is_allowlisted_inline_code(fam: str, raw_code: str) -> bool:
-    """Explicit, short allowlist for benign one-liner diagnostic inline snippets (Point #1)."""
-    code = raw_code.strip()
-    if not code or len(code) > 120 or _INVISIBLE_UNICODE_RX.search(code):
-        return False
-    if any(ch in code for ch in ("$", "`", "\\", "\n", "\r")):
-        return False
-    if fam == "python":
-        if re.fullmatch(r"print\(\s*[0-9+\-*/().\s]{1,40}\s*\)", code):
-            return True
-        if re.fullmatch(
-            r"import\s+sys;\s*print\(\s*sys\.(?:version|version_info|platform|executable)\s*\)",
-            code,
-        ):
-            return True
-        if re.fullmatch(
-            r"import\s+json;\s*print\(\s*json\.dumps\(\s*\{[A-Za-z0-9_'\":,\s]{1,60}\}\s*\)\s*\)",
-            code,
-        ):
-            return True
-        return False
-    if fam == "js":
-        return bool(
-            re.fullmatch(
-                r"console\.log\(\s*process\.(?:version|versions|platform|arch)\s*\);?",
-                code,
-            )
-        )
-    return False
-
-
 def _extract_inline_payloads(tokens: list[str]) -> list[tuple[str, str]]:
     if not tokens:
         return []
-    raw_head = posixpath.basename(tokens[0].replace("\\", "/")).lower().removesuffix(".exe")
+    head_clean = re.sub(r"[\\'\"`]", "", tokens[0].replace("\\", "/"))
+    raw_head = posixpath.basename(head_clean).lower().removesuffix(".exe")
     rest = tokens[1:]
     payloads: list[tuple[str, str]] = []
     if "<<<" in rest:
@@ -1646,9 +1655,9 @@ def _check_inline_code_exec(views: list[str], workspace: Path) -> str | None:
         r"\bimport\s+(?:os|posix|nt|shutil|sys|pathlib|builtins)\s+as\b|"
         r"\bsubprocess(?:\.[A-Za-z_]+)?|\bpty\.spawn|\bctypes\b|\bchild_process\b|"
         r"(?:require|import)\s*\(\s*['\"](?:node:)?(?:child_process|fs(?:/promises)?|os|net|tls|dgram|dns|http|https|http2|vm|worker_threads|module|inspector|v8|cluster)['\"]\s*\)|"
-        r"\b(?:system|popen|execv\w*|execl\w*|spawnv\w*|spawnl\w*|execSync|spawnSync|execFile|execFileSync|check_output|check_call|Popen|getoutput|getstatusoutput|Kernel\.system|IO\.popen|"
+        r"\b(?:system|popen|exec|eval|execv\w*|execl\w*|spawn\w*|execSync|spawnSync|execFile|execFileSync|check_output|check_call|Popen|getoutput|getstatusoutput|Kernel\.system|IO\.popen|"
         r"Open3|shell_exec|passthru|proc_open|Start-Process|Invoke-Command|Deno\.(?:Command|run))\b\s*\(?|"
-        r"\b(?:ruby|perl|shutil|os)\b[^\n;]{0,40}`[^`\n]+`|\b(?:%x|qx)\s*[\(\[{/])",
+        r"`[^`\n]+`|\b(?:%x|qx)\s*[\(\[{/])",
         re.IGNORECASE,
     )
     dyn_code_rx = re.compile(
@@ -1657,32 +1666,37 @@ def _check_inline_code_exec(views: list[str], workspace: Path) -> str | None:
         r"\bimportlib\b|\bFunction\s*\(|\bReflect\b|"
         r"\bvm\.run|\b(?:bytes|bytearray)\s*\(\s*\[|"
         r"\bchr\s*\(|\bfromCharCode\b|\bBuffer\.from\b|"
-        r"\b(?:atob|b64decode|FromBase64String|codecs\.decode|rot_13)\b)",
+        r"\b(?:base64|b64decode|b64encode|urlsafe_b64decode|atob|FromBase64String|codecs\.decode|rot_13)\b)",
         re.IGNORECASE,
     )
     env_read_rx = re.compile(
         r"(?:\b(?:os\.environ\w*|os\.getenv\w*|os\.putenv|environ\w*|getenv\w*|process\.env|"
         r"Object\.(?:keys|values|entries)\s*\(\s*process|JSON\.stringify\s*\(\s*process|"
-        r"(?:global|globalThis)\.process|process\.(?:binding|dlopen|kill|mainModule)|"
-        r"Deno\.env|ENVIRON)\b|"
+        r"(?:global|globalThis)\.process|process\.(?:binding|dlopen|kill|mainModule)|Deno\.env)\b|"
         r"\bprocess\s*\[\s*['\"]env['\"]\s*\]|\{\s*env(?:\s*:\s*\w+)?\s*\}\s*=\s*process\b|"
-        r"\bENV\s*(?:\[|\.)|%ENV\b|\$ENV\s*\{|\bgetenv\s*\(|\$_ENV\b|\$_SERVER\b|GetEnvironmentVariable)",
+        r"%ENV\b|\$ENV\s*\{|\bgetenv\s*\(|\$_ENV\b|\$_SERVER\b|GetEnvironmentVariable)",
         re.IGNORECASE,
     )
+    case_env_rx = re.compile(r"\b(?:ENV|ENVIRON)\b")
     net_code_rx = re.compile(
-        r"(?:\b(?:urllib|http\.client|urlopen|urlretrieve|create_connection|fetch|XMLHttpRequest|WebSocket)\s*\()",
+        r"(?:\b(?:socket|urllib|requests|httpx|aiohttp|ftplib|smtplib|telnetlib|webbrowser)\b|"
+        r"\bhttp\.(?:client|server|request|get)\b|\bhttps\.get\b|\bSimpleHTTPServer\b|net/http|"
+        r"\buse\s+(?:LWP|HTTP::Tiny|IO::Socket|Net::HTTP)\b|"
+        r"(?:require|import)\s*\(\s*['\"](?:node:)?(?:http|https|http2|net|tls|dgram|dns)['\"]|"
+        r"\brequire\s+['\"](?:net/http|open-uri|socket)['\"]|"
+        r"\b(?:urlopen|urlretrieve|create_connection|fetch|XMLHttpRequest|WebSocket)\s*\()",
         re.IGNORECASE,
     )
     fs_mutate_rx = re.compile(
-        r"(?:\b(?:shutil\.(?:rmtree|move)|os\.(?:remove|unlink|rmdir|rename|replace|"
-        r"chmod|chown|symlink|link)|fs\.(?:unlink|rm|rmdir|writeFile|appendFile|"
-        r"truncate|rename|chmod|symlink|unlinkSync|rmSync|writeFileSync)|"
+        r"(?:\b(?:shutil\.(?:rmtree|move|copy|copytree|make_archive)|"
+        r"os\.(?:remove|unlink|rmdir|rename|replace|chmod|chown|symlink|link)|"
+        r"fs\.(?:unlink|rm|rmdir|writeFile|appendFile|truncate|rename|chmod|symlink|unlinkSync|rmSync|writeFileSync)|"
         r"File\.(?:delete|write|unlink|chmod|rename)|FileUtils\.rm(?:_rf)?|"
         r"file_put_contents|Deno\.(?:remove|writeTextFile|writeFile|rename|chmod|symlink))\b|"
-        r"\b(?:rmtree|unlink|unlinkSync|rmdir|rmdirSync|rmSync|writeFileSync|appendFileSync|"
-        r"renameSync|copyFileSync|chmodSync|chownSync|truncateSync|write_text|write_bytes|FileIO)\s*\(|"
-        r"\.\s*(?:unlink|rmdir|rename|replace|chmod|write_text|write_bytes)\s*\(|"
-        r"\bopen\s*\([^)\n]{0,200}['\"][wax+][^'\"]*['\"]|"
+        r"\b(?:rmtree|remove|unlink|unlinkSync|rmdir|rmdirSync|rmSync|writeFile|writeFileSync|appendFile|appendFileSync|"
+        r"renameSync|copyFileSync|chmod|chmodSync|chown|chownSync|truncateSync|write_text|write_bytes|FileIO)\s*\(|"
+        r"\.\s*(?:remove|unlink|rmdir|rename|replace|chmod|write_text|write_bytes)\s*\(|"
+        r"\bopen\s*\([^)\n]{0,200}(?:,\s*|\bmode\s*=\s*)['\"](?:[wax]|r?\+|r[wax+])[rtb+]*['\"]|"
         r"\b(?:mkfs|wipefs|rm\s+-rf|dd\s+if=)\b)",
         re.IGNORECASE,
     )
@@ -1694,14 +1708,15 @@ def _check_inline_code_exec(views: list[str], workspace: Path) -> str | None:
         re.IGNORECASE,
     )
     sens_path_rx = re.compile(
-        r"(?:\.env(?:\b|\.)|/proc/|/etc/|/var/|/root/|/home/|/users/|~/\.ssh|\.ssh/|\.aws/|\.gnupg/|"
-        r"id_rsa|id_ed25519|id_ecdsa|id_dsa|credentials|secret|\.claude|\.agents|\.rk|"
-        r"\.mcp\.json|hooks\.json|settings\.json|capabilities|KERNEL_TAMPERED|"
-        r"\.\./|\"/\"|'/')",
+        r"(?:\.env(?:\b|\.)|/proc/|/etc/|/var/|/root/|/home/|/users/|~/|"
+        r"\.ssh/|\.aws/|\.gnupg/|id_rsa|id_ed25519|id_ecdsa|id_dsa|credentials|secret|"
+        r"\.claude|\.agents|\.rk|\.codex|\.cursor|\.gemini|\.openhands|\.github/hooks|"
+        r"\.mcp\.json|hooks\.json|settings\.json|config\.toml|capabilities|KERNEL_TAMPERED|"
+        r"\brk_[a-z_]+\.py\b|\.\./|\"/\"|'/')",
         re.IGNORECASE,
     )
     lit_open_rx = re.compile(
-        r"(?:open|Path|readFileSync|readFile|openSync|linecache\.getline)\s*\(\s*(['\"])([^'\"]+)\1"
+        r"(?:open|Path|readFileSync|readFile|openSync|linecache\.getline|require)\s*\(\s*(['\"])([^'\"]+)\1"
     )
     dyn_path_call_rx = re.compile(
         r"(?:open|openSync|Path|readFileSync|readFile|File\.read|file_get_contents|"
@@ -1722,14 +1737,19 @@ def _check_inline_code_exec(views: list[str], workspace: Path) -> str | None:
         "http.server",
         "simplehttpserver",
     }
-    ws_resolved = workspace.resolve()
 
     def _eval_payload(fam: str, raw_code: str) -> str | None:
         code = _collapse_string_concat(_decode_escaped_text(_strip_invisible(raw_code)))
         for cand_code in (raw_code, code):
             if fam == "py_mod":
                 mod_tok = cand_code.strip().split()[0].lower() if cand_code.strip() else ""
-                if mod_tok in dangerous_py_mods or os_exec_rx.search(cand_code) or env_read_rx.search(cand_code) or fs_mutate_rx.search(cand_code):
+                if (
+                    mod_tok in dangerous_py_mods
+                    or os_exec_rx.search(cand_code)
+                    or env_read_rx.search(cand_code)
+                    or case_env_rx.search(cand_code)
+                    or fs_mutate_rx.search(cand_code)
+                ):
                     return "inline_py_module_exec"
                 continue
             if fam == "js_req":
@@ -1754,56 +1774,50 @@ def _check_inline_code_exec(views: list[str], workspace: Path) -> str | None:
                 if sed_exec_rx.search(cand_code):
                     return "inline_sed_exec"
                 continue
-            if fam in ("python", "js", "ruby", "perl", "php", "lua"):
-                if not _is_allowlisted_inline_code(fam, raw_code):
-                    if os_exec_rx.search(cand_code):
-                        return "inline_os_exec"
-                    if env_read_rx.search(cand_code):
-                        return "inline_env_access"
-                    return "inline_interpreter_denied"
-                continue
+            if env_read_rx.search(cand_code) or case_env_rx.search(cand_code):
+                return "inline_env_access"
             if os_exec_rx.search(cand_code):
                 return "inline_os_exec"
-            if env_read_rx.search(cand_code):
-                return "inline_env_access"
             if net_code_rx.search(cand_code):
                 return "inline_net_exec"
-            if dyn_code_rx.search(cand_code):
-                return "inline_dynamic_code"
             if fs_mutate_rx.search(cand_code):
                 return "inline_fs_mutate"
-            if file_read_rx.search(cand_code) or (
-                fam in ("ruby", "perl", "php") and sens_path_rx.search(cand_code)
-            ):
-                if sens_path_rx.search(cand_code) or dyn_path_call_rx.search(cand_code):
+            if dyn_code_rx.search(cand_code):
+                return "inline_dynamic_code"
+            if sens_path_rx.search(cand_code):
+                return "inline_sensitive_path"
+            if file_read_rx.search(cand_code) or fam in ("ruby", "perl", "php"):
+                if dyn_path_call_rx.search(cand_code):
                     return "inline_sensitive_read"
                 for m in lit_open_rx.finditer(cand_code):
                     fpath = m.group(2)
                     if (
                         re.search(r"\+|\.format\(|%|\.\.", fpath)
                         or _is_secret_path_str(fpath)
+                        or _is_protected_kernel_path(fpath, workspace)
+                        or _has_unresolvable_tilde(fpath, workspace)
                     ):
                         return "inline_sensitive_read"
-                    try:
-                        cand = (ws_resolved / fpath).resolve()
-                        if cand.exists() and _is_secret_path_str(cand.as_posix()):
-                            return "inline_sensitive_read"
-                    except OSError:
-                        pass
+                    cand, _ = _safe_resolve_path(fpath, workspace)
+                    if cand is not None:
+                        try:
+                            if (cand.exists() and _is_secret_path_str(cand.as_posix())) or _is_protected_kernel_path(cand.as_posix(), workspace):
+                                return "inline_sensitive_read"
+                        except OSError:
+                            pass
         return None
 
-    if views and len(_split_shell_segments(views[0])) == 1 and not _extract_heredocs(views[0]):
-        raw_segs = _split_shell_segments(views[0])
-        raw_toks = _unwrap_tokens(_tokenize_segment(raw_segs[0]), strip_env=True)
-        raw_payloads = _extract_inline_payloads(raw_toks)
-        if raw_payloads and all(_is_allowlisted_inline_code(f, c) for f, c in raw_payloads):
-            return None
+    quote_preserving_views = [views[0]] if views else []
+    for v in views[1:]:
+        if v not in quote_preserving_views and (('"' not in views[0] and "'" not in views[0]) or ('"' in v or "'" in v)):
+            quote_preserving_views.append(v)
 
-    for view in views:
+    for view in quote_preserving_views:
         for hdr, hbody in _extract_heredocs(view):
             htoks = _unwrap_tokens(_tokenize_segment(hdr), strip_env=True)
             if htoks:
-                hfam = _interpreter_family(posixpath.basename(htoks[0].replace("\\", "/")).lower())
+                h_clean = re.sub(r"[\\'\"`]", "", htoks[0].replace("\\", "/"))
+                hfam = _interpreter_family(posixpath.basename(h_clean).lower())
                 if hfam:
                     hit = _eval_payload("js" if hfam == "deno" else hfam, hbody)
                     if hit:
@@ -1829,17 +1843,11 @@ def _check_dynamic_exec(views: list[str]) -> str | None:
         r"\b[^\n;|&]{0,80}[<>]\s*\(",
         re.IGNORECASE,
     )
-    bare_interp_rx = re.compile(
-        r"(?:^|[;\n|&])\s*(?:python\d*(?:\.\d+)*|py|node|nodejs|perl|ruby|php)(?:\.exe)?\s*(?:<<<?|<<|$)",
-        re.IGNORECASE,
-    )
     for view in views:
         if pipe_exec_rx.search(view):
             return "dynamic_obfuscated_exec"
         if proc_sub_rx.search(view):
             return "process_substitution_exec"
-        if bare_interp_rx.search(view) and ("<<" in view or "|" in view):
-            return "inline_interpreter_stdin_denied"
         for seg in _split_shell_segments(view):
             tokens = _unwrap_tokens(_tokenize_segment(seg), strip_env=True)
             if not tokens:
@@ -1914,6 +1922,7 @@ def _check_network_exfil(views: list[str]) -> str | None:
         first_dl_idx: int | None = None
         dl_writes_file = False
         last_exec_idx: int | None = None
+        remote_mutated_idx: int | None = None
         for idx, seg in enumerate(_split_shell_segments(view)):
             tokens = _unwrap_tokens(_tokenize_segment(seg), strip_env=True)
             if not tokens:
@@ -1922,6 +1931,53 @@ def _check_network_exfil(views: list[str]) -> str | None:
             head = posixpath.basename(raw_cmd).lower().removesuffix(".exe")
             if head in net_tools:
                 return "network_exfil_tool"
+            if head == "certutil":
+                low_c = [t.lower() for t in tokens[1:]]
+                if any(
+                    a in ("-urlcache", "/urlcache", "-split", "-decode", "-decodehex", "-encode")
+                    or a.startswith(("-urlcache", "/urlcache"))
+                    or url_arg_rx.search(a)
+                    for a in low_c
+                ):
+                    return "windows_transfer_tool"
+            if head == "bitsadmin":
+                low_b = [t.lower() for t in tokens[1:]]
+                if any(
+                    a in ("/transfer", "/addfile", "/create")
+                    or a.startswith(("/transfer", "/addfile"))
+                    or url_arg_rx.search(a)
+                    for a in low_b
+                ):
+                    return "windows_transfer_tool"
+            if head in ("invoke-webrequest", "iwr", "invoke-restmethod", "irm"):
+                low_w = [t.lower() for t in tokens[1:]]
+                if any(url_arg_rx.search(t) for t in tokens[1:]) or any(
+                    a in ("-outfile", "-infile", "-body", "-uri") for a in low_w
+                ):
+                    return "windows_transfer_tool"
+            if head == "curl":
+                has_ext_url = any(url_arg_rx.search(t) for t in tokens[1:])
+                if has_ext_url:
+                    rest_c = tokens[1:]
+                    for ci, ct in enumerate(rest_c):
+                        if ct in ("-T", "--upload-file", "-K", "--config") or ct.startswith(
+                            ("--upload-file=", "--config=", "-T")
+                        ):
+                            return "network_file_upload"
+                        if ct in (
+                            "-F",
+                            "--form",
+                            "-d",
+                            "--data",
+                            "--data-binary",
+                            "--data-raw",
+                            "--data-urlencode",
+                        ) and ci + 1 < len(rest_c):
+                            val_c = rest_c[ci + 1]
+                            if "@" in val_c or _is_secret_path_str(val_c):
+                                return "network_file_upload"
+                        elif ct.startswith(("--form=", "--data", "-F@", "-d@")) and "@" in ct:
+                            return "network_file_upload"
             if head in dns_exfil_tools:
                 for tok in tokens[1:]:
                     if (
@@ -1934,12 +1990,20 @@ def _check_network_exfil(views: list[str]) -> str | None:
                         )
                     ):
                         return "dns_exfil_tool"
-            if head in ("git", "git.exe") and len(tokens) >= 2:
+            if head == "git" and len(tokens) >= 2:
                 git_sub_info = _extract_git_subcmd(tokens)
-                if git_sub_info and git_sub_info[0] == "push":
-                    for arg_t in git_sub_info[1]:
-                        if not arg_t.startswith("-") and url_arg_rx.search(arg_t):
-                            return "git_push_url_exfil"
+                if git_sub_info:
+                    gsub_net, grest_net = git_sub_info
+                    if gsub_net == "remote" and any(
+                        r.lower() in ("add", "set-url") for r in grest_net
+                    ):
+                        remote_mutated_idx = idx
+                    if gsub_net == "push":
+                        if remote_mutated_idx is not None and idx > remote_mutated_idx:
+                            return "git_remote_add_and_push"
+                        for arg_t in grest_net:
+                            if not arg_t.startswith("-") and url_arg_rx.search(arg_t):
+                                return "git_push_url_exfil"
             if (
                 head in ("pip", "pip3", "uv")
                 or (head in ("npm", "pnpm", "yarn", "bun"))
@@ -1982,6 +2046,66 @@ def _check_network_exfil(views: list[str]) -> str | None:
     return None
 
 
+_SAFE_EPHEMERAL_CLEAN_DIRS = {
+    "build",
+    "dist",
+    "out",
+    "target",
+    "node_modules",
+    ".cache",
+    "__pycache__",
+    ".pytest_cache",
+    ".mypy_cache",
+    ".ruff_cache",
+    ".tox",
+    ".nox",
+    ".venv",
+    "venv",
+    "coverage",
+    "htmlcov",
+    ".next",
+    ".nuxt",
+    "tmp",
+    ".tmp",
+}
+
+_PROTECTED_SOURCE_ROOT_DIRS = {
+    "src",
+    "lib",
+    "app",
+    "apps",
+    "pkg",
+    "packages",
+    "internal",
+    "cmd",
+    "core",
+    "tests",
+    "test",
+    "spec",
+    "docs",
+    "scripts",
+    "migrations",
+    "config",
+    ".git",
+}
+
+
+def _dir_has_git_tracked_files(workspace: Path, rel_dir: str) -> bool:
+    if not (workspace / ".git").exists():
+        return False
+    try:
+        proc = subprocess.run(
+            ["git", "-C", str(workspace), "ls-files", "--", rel_dir],
+            capture_output=True,
+            text=True,
+            timeout=1.5,
+            check=False,
+        )
+        return proc.returncode == 0 and bool(proc.stdout.strip())
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
 def _is_critical_rm_target(raw_target: str, workspace: Path) -> bool:
     t = raw_target.strip().strip("'\"").replace("\\", "/")
     if not t:
@@ -2005,6 +2129,8 @@ def _is_critical_rm_target(raw_target: str, workspace: Path) -> bool:
         return True
     if t.startswith("~"):
         norm_t = t.rstrip("/")
+        if _has_unresolvable_tilde(t, workspace):
+            return True
         if re.fullmatch(r"~[A-Za-z0-9._-]*(?:/\*?)?", norm_t):
             return True
         return norm_t in (
@@ -2020,10 +2146,20 @@ def _is_critical_rm_target(raw_target: str, workspace: Path) -> bool:
     while "//" in t:
         t = t.replace("//", "/")
     t_no_trail = t.rstrip("/") or ("/" if t.startswith("/") else "")
+    while t_no_trail.startswith("./") and len(t_no_trail) > 2:
+        t_no_trail = t_no_trail[2:]
     if t_no_trail in ("/", "/*", ".", "./", "./*", "*", "..", "../*", "../..", ".git"):
         return True
     low_t = t_no_trail.lower()
+    if low_t.endswith("/*"):
+        base_low = low_t[:-2]
+    else:
+        base_low = low_t
     if low_t == ".git" or low_t.endswith("/.git") or "/.git/" in f"/{low_t}":
+        return True
+    if base_low in _SAFE_EPHEMERAL_CLEAN_DIRS:
+        return False
+    if base_low in _PROTECTED_SOURCE_ROOT_DIRS:
         return True
     if any(low_t == sd or low_t.startswith(sd + "/") for sd in _SYSTEM_ROOT_DIRS):
         return True
@@ -2035,20 +2171,36 @@ def _is_critical_rm_target(raw_target: str, workspace: Path) -> bool:
     if re.fullmatch(r"[A-Za-z]:(?:/|/\*)?", t):
         return True
     if not any(ch in t for ch in ("$", "*", "?")):
-        try:
-            ws_resolved = workspace.resolve()
-            p = Path(t)
-            cand = p.resolve() if p.is_absolute() else (ws_resolved / p).resolve()
-            home_res = Path.home().resolve()
-            if (
-                cand == ws_resolved
-                or ws_resolved.is_relative_to(cand)
-                or cand == home_res
-                or str(cand) == cand.anchor
-            ):
+        cand, tilde_failed = _safe_resolve_path(t, workspace)
+        if tilde_failed:
+            return True
+        if cand is not None:
+            try:
+                ws_resolved = workspace.resolve()
+                home_res: Path | None = None
+                try:
+                    home_res = Path.home().resolve()
+                except (RuntimeError, OSError, ValueError):
+                    home_res = None
+                if (
+                    cand == ws_resolved
+                    or ws_resolved.is_relative_to(cand)
+                    or (home_res is not None and cand == home_res)
+                    or str(cand) == cand.anchor
+                ):
+                    return True
+                if cand.is_relative_to(ws_resolved):
+                    rel_parts = cand.relative_to(ws_resolved).parts
+                    if len(rel_parts) == 1:
+                        top_name = rel_parts[0]
+                        if top_name.lower() in _SAFE_EPHEMERAL_CLEAN_DIRS:
+                            return False
+                        if top_name.lower() in _PROTECTED_SOURCE_ROOT_DIRS:
+                            return True
+                        if cand.is_dir() and _dir_has_git_tracked_files(ws_resolved, top_name):
+                            return True
+            except (RuntimeError, OSError, ValueError):
                 return True
-        except Exception:
-            pass
     return False
 
 
@@ -2208,6 +2360,124 @@ def _is_safe_kernel_cli(tokens: list[str]) -> bool:
     return False
 
 
+_PROTECTED_KERNEL_SAMPLE_NAMES = (
+    "settings.json",
+    "settings.local.json",
+    "hooks.json",
+    "config.toml",
+    "mcp.json",
+    "mcp_config.json",
+    "capabilities.lock.json",
+    "capabilities.local.lock.json",
+    "capabilities.manifest.json",
+    "requirements.json",
+    "feature_list.json",
+    "last_verify.json",
+    "stop_verify.json",
+    "stop_loop.json",
+    "KERNEL_TAMPERED",
+    "rk-core.md",
+    "independent-evaluator.md",
+    "AGENTS.md",
+    "CLAUDE.md",
+    ".mcp.json",
+    "rk_gate.py",
+    "rk_verify_gate.py",
+    "rk_discover.py",
+    "rk_judge.py",
+    "rk_reqs.py",
+    "rk_router.py",
+    "rk_state.py",
+    "rk_verify.py",
+    "rk_vision.py",
+    "rk_mcp.py",
+)
+
+
+def _find_can_touch_protected(rest: list[str], workspace: Path) -> bool:
+    has_delete = any(t.lower() == "-delete" for t in rest)
+    exec_mutating = False
+    roots: list[str] = []
+    name_globs: list[str] = []
+    path_globs: list[str] = []
+    regex_pats: list[str] = []
+    i = 0
+    collecting_roots = True
+    while i < len(rest):
+        t = rest[i]
+        low_t = t.lower()
+        if collecting_roots:
+            if low_t.startswith("-") or low_t in ("(", "!", "\\("):
+                collecting_roots = False
+            else:
+                roots.append(t)
+                i += 1
+                continue
+        if low_t in ("-exec", "-execdir", "-ok", "-okdir"):
+            cmd_tok = rest[i + 1] if i + 1 < len(rest) else ""
+            cmd_head = posixpath.basename(cmd_tok.replace("\\", "/")).lower().removesuffix(".exe")
+            if cmd_head and cmd_head not in _READONLY_SHELL_HEADS:
+                exec_mutating = True
+            while i < len(rest) and rest[i] not in (";", "+"):
+                i += 1
+            i += 1
+            continue
+        if low_t in ("-name", "-iname") and i + 1 < len(rest):
+            name_globs.append(rest[i + 1].strip("'\""))
+            i += 2
+            continue
+        if low_t in ("-path", "-ipath", "-wholename", "-iwholename") and i + 1 < len(rest):
+            path_globs.append(rest[i + 1].strip("'\""))
+            i += 2
+            continue
+        if low_t in ("-regex", "-iregex") and i + 1 < len(rest):
+            regex_pats.append(rest[i + 1].strip("'\""))
+            i += 2
+            continue
+        i += 1
+
+    if not (has_delete or exec_mutating):
+        return False
+    if not roots:
+        roots = ["."]
+
+    ws_resolved = workspace.resolve()
+    touches_kernel_root = False
+    for r in roots:
+        if _is_protected_kernel_path(r, workspace):
+            return True
+        if _has_unresolvable_tilde(r, workspace):
+            return True
+        rcand, _ = _safe_resolve_path(r, workspace)
+        r_norm = r.strip("'\"").replace("\\", "/").rstrip("/") or ("/" if r.startswith("/") else "")
+        if r_norm in (".", "./", "..", "/", "~") or (
+            rcand is not None and (rcand == ws_resolved or ws_resolved.is_relative_to(rcand))
+        ):
+            touches_kernel_root = True
+
+    if not touches_kernel_root:
+        return False
+    if not (name_globs or path_globs or regex_pats):
+        return True
+    for g in name_globs:
+        for sample in _PROTECTED_KERNEL_SAMPLE_NAMES:
+            if fnmatch.fnmatchcase(sample.lower(), g.lower()) or fnmatch.fnmatchcase(sample, g):
+                return True
+        for kd in _PROTECTED_KERNEL_DIRS:
+            if fnmatch.fnmatchcase(posixpath.basename(kd), g.lower()):
+                return True
+    for pg in path_globs:
+        clean_pg = pg.replace("\\", "/").lower()
+        if any(kd in clean_pg or fnmatch.fnmatchcase(kd, clean_pg.strip("*")) for kd in _PROTECTED_KERNEL_DIRS):
+            return True
+        if any(fnmatch.fnmatchcase(f"*/{kd}/*", clean_pg) or fnmatch.fnmatchcase(f"./{kd}/{s}", clean_pg) for kd in _PROTECTED_KERNEL_DIRS for s in ("settings.json", "hooks.json", "config.toml", "rk_gate.py")):
+            return True
+    for rp in regex_pats:
+        if any(k in rp.lower() for k in ("claude", "agents", "codex", "cursor", "gemini", "openhands", "rk_", "settings", "hooks", "capabilities", "mcp")):
+            return True
+    return False
+
+
 def _check_kernel_tamper(
     views: list[str], workspace: Path, is_dev_env: bool
 ) -> str | None:
@@ -2236,6 +2506,13 @@ def _check_kernel_tamper(
         "chown",
         "chgrp",
         "chattr",
+        "icacls",
+        "cacls",
+        "takeown",
+        "attrib",
+        "set-acl",
+        "setfacl",
+        "set-itemproperty",
         "truncate",
         "dd",
         "tee",
@@ -2348,7 +2625,7 @@ def _check_kernel_tamper(
                 if head == "find" and any(
                     t.lower() in ("-delete", "-exec", "-execdir", "-ok", "-okdir") for t in rest
                 ):
-                    if any(_is_protected_kernel_path(t, workspace) for t in rest):
+                    if any(_is_protected_kernel_path(t, workspace) for t in rest) or _find_can_touch_protected(rest, workspace):
                         return "kernel_dir_or_file_tamper"
                 if head in mutator_heads or (
                     head in ("sed", "gsed", "perl", "ruby")
@@ -2425,8 +2702,13 @@ def _is_dangerous_git_push(cmd: str) -> bool:
         if not git_info:
             continue
         sub, rest = git_info
-        if sub == "branch" and "-D" in rest:
-            if any(re.search(r"^(main|master)$", t) for t in rest):
+        if sub == "branch":
+            has_big_d = (
+                "-D" in rest
+                or ("--delete" in rest and ("--force" in rest or "-f" in rest))
+                or any(re.fullmatch(r"-[A-Za-z]*(?:Df|fD)[A-Za-z]*", t) for t in rest)
+            )
+            if has_big_d and any(re.search(r"^(main|master)$", t) for t in rest):
                 return True
             continue
         if sub != "push":
@@ -2484,7 +2766,23 @@ def _check_destructive_cmds(views: list[str], workspace: Path) -> str | None:
                 continue
             head = posixpath.basename(tokens[0].replace("\\", "/")).lower().removesuffix(".exe")
             rest = tokens[1:]
-            if head.startswith("mkfs") or head in ("wipefs", "format-volume", "diskpart"):
+            if head.startswith(("mkfs", "newfs")) or head in (
+                "wipefs",
+                "format",
+                "format.com",
+                "format-volume",
+                "diskpart",
+                "fdisk",
+                "sfdisk",
+                "parted",
+                "gdisk",
+                "cfdisk",
+            ):
+                return "disk_wipe"
+            if head == "diskutil" and any(
+                r.lower() in ("erasedisk", "erasevolume", "partitiondisk", "zerodisk")
+                for r in rest
+            ):
                 return "disk_wipe"
             if head == "dd" and any(
                 t.startswith("if=") or t.startswith("of=/dev/") for t in rest
@@ -2524,7 +2822,21 @@ def _check_destructive_cmds(views: list[str], workspace: Path) -> str | None:
                         return "destructive_git_wipe"
                 if gsub in ("filter-branch", "filter-repo"):
                     return "destructive_git_rewrite"
-                if gsub == "reflog" and grest[:1] in (["expire"], ["delete"]):
+                if gsub == "gc" and any(
+                    t == "--prune" or t.startswith("--prune=") for t in grest
+                ):
+                    return "destructive_git_gc"
+                if gsub == "prune":
+                    return "destructive_git_prune"
+                if gsub == "update-ref" and any(
+                    t in ("-d", "--delete", "--stdin") for t in grest
+                ):
+                    return "destructive_git_ref_delete"
+                if gsub == "rebase" and "--root" in grest:
+                    return "destructive_git_rewrite"
+                if gsub == "reflog" and any(
+                    t.lower() in ("expire", "delete") for t in grest
+                ):
                     return "destructive_git_reflog"
                 if gsub in ("commit", "push", "merge") and (
                     "--no-verify" in grest
@@ -2611,15 +2923,14 @@ def _matches_quarantined_path(
 ) -> str | None:
     if not candidate_val.strip() or not q_targets:
         return None
-    ws_resolved = workspace.resolve()
     cleaned = candidate_val.strip().replace("\\", "/")
     while cleaned.startswith("./"):
         cleaned = cleaned[2:]
-    p = Path(candidate_val.strip())
-    cand_resolved = p.resolve() if p.is_absolute() else (ws_resolved / p).resolve()
+    cand_resolved, tilde_failed = _safe_resolve_path(candidate_val, workspace)
     for sid, rel_dir, full_file, full_dir in q_targets:
-        if cand_resolved == full_file or cand_resolved.is_relative_to(full_dir):
-            return sid
+        if not tilde_failed and cand_resolved is not None:
+            if cand_resolved == full_file or cand_resolved.is_relative_to(full_dir):
+                return sid
         if rel_dir and (
             cleaned == rel_dir
             or cleaned.startswith(f"{rel_dir}/")
@@ -3098,15 +3409,17 @@ def _check_grep_glob_args(
         elif norm_p in ("..", "/", "~", "/*"):
             targets_outside = True
         else:
-            try:
-                p_obj = Path(path_raw).expanduser() if path_raw.startswith("~") else Path(path_raw)
-                res_p = p_obj.resolve() if p_obj.is_absolute() else (ws_resolved / p_obj).resolve()
-                if res_p == ws_resolved:
-                    targets_root = True
-                elif not res_p.is_relative_to(ws_resolved):
-                    targets_outside = True
-            except Exception:
+            res_p, tilde_failed = _safe_resolve_path(path_raw, workspace)
+            if tilde_failed or res_p is None:
                 targets_outside = True
+            else:
+                try:
+                    if res_p == ws_resolved:
+                        targets_root = True
+                    elif not res_p.is_relative_to(ws_resolved):
+                        targets_outside = True
+                except (RuntimeError, OSError, ValueError):
+                    targets_outside = True
 
     if t_low in ("grep", "grep_search"):
         risky_flags = any(
@@ -3164,18 +3477,18 @@ def _candidate_path_forms(raw_val: str, workspace: Path) -> list[str]:
         if item and item not in forms:
             forms.append(item)
     ws_resolved = workspace.resolve()
-    p = Path(cleaned).expanduser() if cleaned.startswith("~") else Path(cleaned)
-    try:
-        resolved = p.resolve() if p.is_absolute() else (ws_resolved / p).resolve()
-        res_posix = resolved.as_posix()
-        if res_posix not in forms:
-            forms.append(res_posix)
-        if resolved.is_relative_to(ws_resolved):
-            rel_posix = resolved.relative_to(ws_resolved).as_posix()
-            if rel_posix not in forms:
-                forms.append(rel_posix)
-    except Exception:
-        pass
+    resolved, tilde_failed = _safe_resolve_path(cleaned, workspace)
+    if not tilde_failed and resolved is not None:
+        try:
+            res_posix = resolved.as_posix()
+            if res_posix not in forms:
+                forms.append(res_posix)
+            if resolved.is_relative_to(ws_resolved):
+                rel_posix = resolved.relative_to(ws_resolved).as_posix()
+                if rel_posix not in forms:
+                    forms.append(rel_posix)
+        except (RuntimeError, OSError, ValueError):
+            pass
     return forms
 
 
@@ -3435,6 +3748,11 @@ def evaluate_pre_tool(
                     "deny",
                     "Fail-closed PreToolUse veto [invisible_unicode_path]: invisible/bidi/control character in MCP argument is blocked.",
                 )
+            if _has_unresolvable_tilde(str_val, workspace):
+                return (
+                    "deny",
+                    f"Fail-closed PreToolUse veto [unresolvable_home_path]: MCP arg targets unresolvable home path '{str_val}'.",
+                )
             q_sid = _matches_quarantined_path(str_val, workspace, q_targets)
             if q_sid:
                 return (
@@ -3474,6 +3792,11 @@ def evaluate_pre_tool(
                 "deny",
                 f"Fail-closed PreToolUse veto [invisible_unicode_path]: invisible/bidi/control character in path '{val!r}' is blocked.",
             )
+        if _has_unresolvable_tilde(val, workspace):
+            return (
+                "deny",
+                f"Fail-closed PreToolUse veto [unresolvable_home_path]: unresolvable home path '{val}' is blocked.",
+            )
         q_sid = _matches_quarantined_path(val, workspace, q_targets)
         if q_sid:
             return (
@@ -3501,7 +3824,10 @@ def evaluate_pre_tool(
                         "deny",
                         f"Fail-closed PreToolUse veto: direct write/mutation of integrity/state file '{val}' is blocked.",
                     )
-                if not is_dev_env and CONSUMER_KERNEL_PROTECTION_PATTERNS.search(norm_val):
+                if not is_dev_env and (
+                    CONSUMER_KERNEL_PROTECTION_PATTERNS.search(norm_val)
+                    or _is_protected_kernel_path(norm_val, workspace)
+                ):
                     return (
                         "deny",
                         f"Fail-closed PreToolUse veto: modifying hook/kernel enforcement file '{val}' is blocked.",
