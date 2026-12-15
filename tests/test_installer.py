@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -461,6 +462,7 @@ def test_v02_installer_doctor_healthy_and_degraded(tmp_path: Path) -> None:
     assert str(Path.home()).lower() not in p_ok.stdout.lower()
 
     lock_p = ws / ".rk" / "capabilities.lock.json"
+    os.chmod(lock_p, 0o644)
     lock_p.write_bytes(lock_p.read_bytes().replace(b"\n", b"\r\n"))
 
     p_bad = subprocess.run(

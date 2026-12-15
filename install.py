@@ -112,7 +112,7 @@ def _adapt_hook_commands(node: Any, py_cmd: str, platform: str = "") -> Any:
                         else r".agents/skills/reliability-kernel/scripts/\1"
                     )
                     s = _HOOK_SCRIPT_RX.sub(target_prefix, v)
-                runner = "python3" if k == "bash" else ("python" if k == "powershell" else py_cmd)
+                runner = py_cmd
                 if s.startswith("python3 "):
                     out[k] = f"{runner} " + s[len("python3 ") :]
                 elif s.startswith("python "):
@@ -129,6 +129,7 @@ def _adapt_hook_commands(node: Any, py_cmd: str, platform: str = "") -> Any:
 
 _RK_MARKERS = (
     "rk_gate.py",
+    "rk_verify_gate.py",
     "rk_discover.py",
     "rk_judge.py",
     "rk_mcp.py",
@@ -414,14 +415,15 @@ def status_kernel(target: Path) -> dict[str, Any]:
 
 def _collect_kernel_lock_targets(target: Path) -> list[Path]:
     targets: list[Path] = []
-    scripts_dir = target / ".agents" / "skills" / "reliability-kernel" / "scripts"
-    if scripts_dir.is_dir():
-        targets.extend(sorted(scripts_dir.glob("rk_*.py")))
+    skill_dir = target / ".agents" / "skills" / "reliability-kernel"
+    if skill_dir.is_dir():
+        targets.extend(p for p in sorted(skill_dir.rglob("*")) if p.is_file())
     for rel in (
         ".agents/rules/rk-core.md",
         ".agents/agents/independent-evaluator.md",
         ".agents/plugins/reliability-kernel/plugin.json",
         ".rk/capabilities.lock.json",
+        ".rk/capabilities.local.lock.json",
         *PLATFORM_FILES.values(),
     ):
         p = target / rel
@@ -449,12 +451,12 @@ def install_kernel(
     dry_run: bool = False,
     force: bool = False,
     update: bool = False,
-    lock_readonly: bool = False,
+    lock_readonly: bool = True,
 ) -> dict[str, Any]:
     target = target.resolve()
     if not target.exists() and not dry_run:
         target.mkdir(parents=True, exist_ok=True)
-    if not dry_run and (update or force):
+    if not dry_run:
         _set_paths_readonly(_collect_kernel_lock_targets(target), readonly=False)
 
     py_cmd = _detect_py_runner()
@@ -641,6 +643,13 @@ def install_kernel(
 
     lock_status = "dry_run"
     if not dry_run:
+        _set_paths_readonly(
+            [
+                target / ".rk" / "capabilities.lock.json",
+                target / ".rk" / "capabilities.local.lock.json",
+            ],
+            readonly=False,
+        )
         proc = subprocess.run(
             [
                 sys.executable,
@@ -1147,8 +1156,16 @@ def main() -> int:
     parser.add_argument("--force", action="store_true", help="Overwrite existing hook/config files")
     parser.add_argument(
         "--lock-readonly",
+        dest="lock_readonly",
         action="store_true",
-        help="Apply OS read-only permissions (0444) to installed hook configs, lockfile, and rk_*.py scripts",
+        default=True,
+        help="Apply OS read-only permissions (0444) to installed hook configs, lockfile, and rk_*.py scripts (default: enabled)",
+    )
+    parser.add_argument(
+        "--no-lock-readonly",
+        dest="lock_readonly",
+        action="store_false",
+        help="Keep installed hook configs and kernel scripts writable instead of applying 0444 read-only permissions",
     )
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--status", action="store_true", help="Inspect installation status in target")

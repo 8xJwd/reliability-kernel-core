@@ -4,6 +4,20 @@ All notable changes to **`reliability-kernel-core`** are documented in this file
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.2] - 2026-12-15
+
+### Security & Hardening
+- **Default-Deny Inline Interpreters & Structural PreTool Closures ([`rk_gate.py`](.agents/skills/reliability-kernel/scripts/rk_gate.py))**:
+  - **Inline Execution Default-Deny**: Switched `python`/`python3.x -c`, `python - <<EOF`, `node -e`, `perl -e`, `ruby -e`, `php -r`, `deno eval`, `eval`, and process substitutions (`source <(...)`, `bash <(...)`, `python3 <(...)`) to **default-deny**, permitting only a tiny explicit diagnostic allowlist.
+  - **Verb-Agnostic `realpath` Anti-Tamper Guard**: Blocked any command mutating, restoring, or extracting into `.claude/`, `.rk/`, `.agents/`, `.codex/`, `.openhands/`, `.cursor/`, `.gemini/`, `.github/hooks/`, `.mcp.json`, or `rk_*.py` using resolved real paths (`git checkout <ref> -- <path>`, `git restore`, `git read-tree`, `git -c core.hooksPath`, `find -delete/-exec`, `unzip -d`, `tar -C/-x`, `sponge`, `ed`, `cp`, `rsync`, `install.py --update`), plus system-critical `mv`/`chmod`/`chown` (`mv /etc`, `chmod -R 000 /etc`, `chmod 000 /`), deletions (`unlink`, `mv ~ /tmp/x`, `mv * /dev/null`, `rm -rf ~root`, `rm -rf .git`), destructive Git (`git checkout .`, `git restore .`, `reset --merge`, `filter-branch`, `reflog expire`, `commit --no-verify`), and network exfiltration (`git push <url>`, `pip`/`npm install http(s)://...`, `sftp`, `ftp`, DNS `nslookup`/`dig` exfil).
+  - **Regressions, Secret Paths & Tool Schema Inspection**: Blocked `>`/`>>` redirections into `.env*`, secret paths piped or herestrung into `xargs`, extended secret reads (`prod.env`, `*.pem`, `.secrets`, `~/.gitconfig`, `~/.bash_history`, `~/.config/gh/hosts.yml`, `$()`-expanded secret filenames, `for f in .env`, `tee x < .env`, `tar -cf - .env`), recursive list/nested tool arguments (`Read file_path=[".env"]`, `Write files=[{file_path}]`), `Grep` targeting `.claude`/`.rk`, invisible Unicode characters inside MCP `mcp__*` arguments, and MCP `Arguments.command` protected-path writes.
+  - **False-Positive Fixes**: Safely unblocked `git stash` / `git stash pop` (unless touching protected kernel paths), `printenv HOME`, and benign `grep -rn TODO .` / `rg TODO` / root `Grep` searches while continuing to exclude secret files.
+- **Standalone Gate Integrity Verifier & Default OS Lock ([`rk_verify_gate.py`](.agents/skills/reliability-kernel/scripts/rk_verify_gate.py), [`rk_discover.py`](.agents/skills/reliability-kernel/scripts/rk_discover.py), [`install.py`](install.py))**:
+  - Split pre-tool hash/lockfile integrity verification (`verify_gate_sha256`, `gate_sha256`, locked entry SHA-256s, `.rk/KERNEL_TAMPERED`) into [`rk_verify_gate.py`](.agents/skills/reliability-kernel/scripts/rk_verify_gate.py), invoked across all 7 platform hooks **before** `rk_gate.py`.
+  - Enabled `--lock-readonly` **by default** in [`install.py`](install.py) (with `--no-lock-readonly` opt-out and automatic unlock before upgrades/reinstalls/uninstalls), and standardized all 7 platform hook templates & installed configs on a single uniformly detected Python runner (`python` cleanly without mixed `python3`).
+- **Verification & Strict PII Hygiene ([`tests/test_security_hardening.py`](tests/test_security_hardening.py), [`tests/test_discover_security.py`](tests/test_discover_security.py))**:
+  - Restored strict OS username PII regex checks, added a parametrized replay regression suite + variant coverage across all 16 points, cached shell tokenizer/splitter (`0.08s` worst-case on 19k commands), and verified **`744 passed, 0 skipped`** locally in `pytest` (`5` optional Playwright, `1` optional `ffmpeg`, and `2` unprivileged Windows symlink specs skip only when those host capabilities are absent in CI), **`8/8`** stdlib `unittest`, **`0`** `mypy --strict` errors across **`13`** source files, and **`0`** `ruff` / extended `ruff` issues.
+
 ## [1.0.1] - 2026-12-14
 
 ### Security

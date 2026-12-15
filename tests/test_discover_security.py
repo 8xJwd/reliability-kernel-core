@@ -377,23 +377,9 @@ def test_v01_public_repo_zero_pii_and_portable_paths() -> None:
         "vscode",
         "ubuntu",
         "ci",
-        "test",
-        "code",
-        "dev",
-        "json",
-        "lock",
-        "sha",
-        "app",
-        "home",
-        "work",
-        "user1",
     }
     user_rx = (
-        re.compile(
-            rf"(?:(?:/Users/|/home/|[A-Za-z]:[/\\]+Users[/\\]+){re.escape(home_user)}\b|"
-            rf"\b{re.escape(home_user)}@)",
-            re.IGNORECASE,
-        )
+        re.compile(rf"\b{re.escape(home_user)}\b", re.IGNORECASE)
         if len(home_user) >= 3 and home_user.lower() not in safe_generic
         else None
     )

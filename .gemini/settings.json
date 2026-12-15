@@ -13,7 +13,7 @@
           {
             "name": "rk-discover",
             "type": "command",
-            "command": "python3 \"$GEMINI_PROJECT_DIR/.agents/skills/reliability-kernel/scripts/rk_discover.py\" --mode bootstrap --from-hook",
+            "command": "python \"$GEMINI_PROJECT_DIR/.agents/skills/reliability-kernel/scripts/rk_discover.py\" --mode bootstrap --from-hook",
             "timeout": 20000
           }
         ]
@@ -24,9 +24,15 @@
         "matcher": ".*",
         "hooks": [
           {
+            "name": "rk-verify-gate",
+            "type": "command",
+            "command": "python \"$GEMINI_PROJECT_DIR/.agents/skills/reliability-kernel/scripts/rk_verify_gate.py\" --platform gemini --event pre_tool --check-only",
+            "timeout": 10000
+          },
+          {
             "name": "rk-pre-tool",
             "type": "command",
-            "command": "python3 \"$GEMINI_PROJECT_DIR/.agents/skills/reliability-kernel/scripts/rk_gate.py\" --platform gemini --event pre_tool",
+            "command": "python \"$GEMINI_PROJECT_DIR/.agents/skills/reliability-kernel/scripts/rk_gate.py\" --platform gemini --event pre_tool",
             "timeout": 15000
           }
         ]
@@ -39,7 +45,7 @@
           {
             "name": "rk-post-tool",
             "type": "command",
-            "command": "python3 \"$GEMINI_PROJECT_DIR/.agents/skills/reliability-kernel/scripts/rk_gate.py\" --platform gemini --event post_tool",
+            "command": "python \"$GEMINI_PROJECT_DIR/.agents/skills/reliability-kernel/scripts/rk_gate.py\" --platform gemini --event post_tool",
             "timeout": 10000
           }
         ]
@@ -52,13 +58,13 @@
           {
             "name": "rk-after-agent",
             "type": "command",
-            "command": "python3 \"$GEMINI_PROJECT_DIR/.agents/skills/reliability-kernel/scripts/rk_gate.py\" --platform gemini --event stop",
+            "command": "python \"$GEMINI_PROJECT_DIR/.agents/skills/reliability-kernel/scripts/rk_gate.py\" --platform gemini --event stop",
             "timeout": 45000
           },
           {
             "name": "rk-judge",
             "type": "command",
-            "command": "python3 \"$GEMINI_PROJECT_DIR/.agents/skills/reliability-kernel/scripts/rk_judge.py\" --from-hook",
+            "command": "python \"$GEMINI_PROJECT_DIR/.agents/skills/reliability-kernel/scripts/rk_judge.py\" --from-hook",
             "timeout": 30000
           }
         ]

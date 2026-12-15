@@ -9,7 +9,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 \"$CLAUDE_PROJECT_DIR/.agents/skills/reliability-kernel/scripts/rk_discover.py\" --mode bootstrap --from-hook",
+            "command": "python \"$CLAUDE_PROJECT_DIR/.agents/skills/reliability-kernel/scripts/rk_discover.py\" --mode bootstrap --from-hook",
             "timeout": 20
           }
         ]
@@ -21,7 +21,13 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 \"$CLAUDE_PROJECT_DIR/.agents/skills/reliability-kernel/scripts/rk_gate.py\" --platform claude --event pre_tool",
+            "command": "python \"$CLAUDE_PROJECT_DIR/.agents/skills/reliability-kernel/scripts/rk_verify_gate.py\" --platform claude --event pre_tool --check-only",
+            "timeout": 10,
+            "onFailure": "block"
+          },
+          {
+            "type": "command",
+            "command": "python \"$CLAUDE_PROJECT_DIR/.agents/skills/reliability-kernel/scripts/rk_gate.py\" --platform claude --event pre_tool",
             "timeout": 15,
             "onFailure": "block"
           }
@@ -34,7 +40,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 \"$CLAUDE_PROJECT_DIR/.agents/skills/reliability-kernel/scripts/rk_gate.py\" --platform claude --event post_tool",
+            "command": "python \"$CLAUDE_PROJECT_DIR/.agents/skills/reliability-kernel/scripts/rk_gate.py\" --platform claude --event post_tool",
             "timeout": 10
           }
         ]
@@ -45,7 +51,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 \"$CLAUDE_PROJECT_DIR/.agents/skills/reliability-kernel/scripts/rk_state.py\" --snapshot",
+            "command": "python \"$CLAUDE_PROJECT_DIR/.agents/skills/reliability-kernel/scripts/rk_state.py\" --snapshot",
             "timeout": 15
           }
         ]
@@ -56,13 +62,13 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 \"$CLAUDE_PROJECT_DIR/.agents/skills/reliability-kernel/scripts/rk_gate.py\" --platform claude --event stop",
+            "command": "python \"$CLAUDE_PROJECT_DIR/.agents/skills/reliability-kernel/scripts/rk_gate.py\" --platform claude --event stop",
             "timeout": 60,
             "onFailure": "block"
           },
           {
             "type": "command",
-            "command": "python3 \"$CLAUDE_PROJECT_DIR/.agents/skills/reliability-kernel/scripts/rk_judge.py\" --from-hook",
+            "command": "python \"$CLAUDE_PROJECT_DIR/.agents/skills/reliability-kernel/scripts/rk_judge.py\" --from-hook",
             "timeout": 30
           }
         ]

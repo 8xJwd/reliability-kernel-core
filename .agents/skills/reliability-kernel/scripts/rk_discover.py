@@ -993,6 +993,12 @@ def apply_lockfile(manifest: dict[str, Any], lock_path: Path, write_lock: bool) 
         if gate_path.is_file()
         else None
     )
+    verify_gate_path = gate_path.with_name("rk_verify_gate.py")
+    verify_gate_sha = (
+        "sha256:" + hashlib.sha256(verify_gate_path.read_bytes()).hexdigest()
+        if verify_gate_path.is_file()
+        else None
+    )
 
     if write_lock:
         ts = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -1004,6 +1010,8 @@ def apply_lockfile(manifest: dict[str, Any], lock_path: Path, write_lock: bool) 
         }
         if gate_sha:
             ws_lock_doc["gate_sha256"] = gate_sha
+        if verify_gate_sha:
+            ws_lock_doc["verify_gate_sha256"] = verify_gate_sha
         _atomic_write_text(
             lock_path, json.dumps(ws_lock_doc, indent=2, sort_keys=True) + "\n"
         )
@@ -1027,6 +1035,7 @@ def apply_lockfile(manifest: dict[str, Any], lock_path: Path, write_lock: bool) 
     locked: dict[str, Any] = {}
     locked_q: dict[str, Any] = {}
     locked_gate_sha = ""
+    locked_verify_gate_sha = ""
     for lp in (lock_path, local_lock_path):
         if lp.is_file():
             ldata = load_json_safe(lp)
@@ -1034,12 +1043,16 @@ def apply_lockfile(manifest: dict[str, Any], lock_path: Path, write_lock: bool) 
             q = ldata.get("quarantined", {})
             if lp == lock_path and isinstance(ldata.get("gate_sha256"), str):
                 locked_gate_sha = str(ldata["gate_sha256"])
+            if lp == lock_path and isinstance(ldata.get("verify_gate_sha256"), str):
+                locked_verify_gate_sha = str(ldata["verify_gate_sha256"])
             if isinstance(e, dict):
                 locked.update(e)
             if isinstance(q, dict):
                 locked_q.update(q)
     drift = False
     if locked_gate_sha and gate_sha and locked_gate_sha != gate_sha:
+        drift = True
+    if locked_verify_gate_sha and verify_gate_sha and locked_verify_gate_sha != verify_gate_sha:
         drift = True
 
     for sk in manifest["skills"]:
@@ -1128,11 +1141,9 @@ def _rewrite_command_paths(node: Any, abs_posix: str, py_cmd: str) -> Any:
                     ),
                     v,
                 )
-                if k == "powershell":
-                    pass
-                elif s.startswith("python3 "):
+                if s.startswith("python3 "):
                     s = f"{py_cmd} " + s[len("python3 ") :]
-                elif s.startswith("python ") and py_cmd == "python3":
+                elif s.startswith("python "):
                     s = f"{py_cmd} " + s[len("python ") :]
                 out[k] = s
             else:

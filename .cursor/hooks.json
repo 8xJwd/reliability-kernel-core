@@ -3,6 +3,11 @@
   "hooks": {
     "beforeShellExecution": [
       {
+        "command": "python .agents/skills/reliability-kernel/scripts/rk_verify_gate.py --platform cursor --event pre_tool --check-only",
+        "timeout": 10,
+        "failClosed": true
+      },
+      {
         "command": "python .agents/skills/reliability-kernel/scripts/rk_gate.py --platform cursor --event pre_tool",
         "timeout": 15,
         "failClosed": true
@@ -10,12 +15,22 @@
     ],
     "beforeMCPExecution": [
       {
+        "command": "python .agents/skills/reliability-kernel/scripts/rk_verify_gate.py --platform cursor --event pre_tool --check-only",
+        "timeout": 10,
+        "failClosed": true
+      },
+      {
         "command": "python .agents/skills/reliability-kernel/scripts/rk_gate.py --platform cursor --event pre_tool",
         "timeout": 15,
         "failClosed": true
       }
     ],
     "beforeReadFile": [
+      {
+        "command": "python .agents/skills/reliability-kernel/scripts/rk_verify_gate.py --platform cursor --event pre_tool --check-only",
+        "timeout": 10,
+        "failClosed": true
+      },
       {
         "command": "python .agents/skills/reliability-kernel/scripts/rk_gate.py --platform cursor --event pre_tool",
         "timeout": 15,

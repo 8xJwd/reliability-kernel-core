@@ -4,7 +4,14 @@
     "preToolUse": [
       {
         "type": "command",
-        "bash": "python3 .agents/skills/reliability-kernel/scripts/rk_gate.py --platform copilot --event pre_tool",
+        "bash": "python .agents/skills/reliability-kernel/scripts/rk_verify_gate.py --platform copilot --event pre_tool --check-only",
+        "powershell": "python .agents/skills/reliability-kernel/scripts/rk_verify_gate.py --platform copilot --event pre_tool --check-only",
+        "cwd": ".",
+        "timeoutSec": 10
+      },
+      {
+        "type": "command",
+        "bash": "python .agents/skills/reliability-kernel/scripts/rk_gate.py --platform copilot --event pre_tool",
         "powershell": "python .agents/skills/reliability-kernel/scripts/rk_gate.py --platform copilot --event pre_tool",
         "cwd": ".",
         "timeoutSec": 15
@@ -13,7 +20,7 @@
     "postToolUse": [
       {
         "type": "command",
-        "bash": "python3 .agents/skills/reliability-kernel/scripts/rk_gate.py --platform copilot --event post_tool",
+        "bash": "python .agents/skills/reliability-kernel/scripts/rk_gate.py --platform copilot --event post_tool",
         "powershell": "python .agents/skills/reliability-kernel/scripts/rk_gate.py --platform copilot --event post_tool",
         "cwd": ".",
         "timeoutSec": 10
@@ -22,14 +29,14 @@
     "agentStop": [
       {
         "type": "command",
-        "bash": "python3 .agents/skills/reliability-kernel/scripts/rk_gate.py --platform copilot --event stop",
+        "bash": "python .agents/skills/reliability-kernel/scripts/rk_gate.py --platform copilot --event stop",
         "powershell": "python .agents/skills/reliability-kernel/scripts/rk_gate.py --platform copilot --event stop",
         "cwd": ".",
         "timeoutSec": 45
       },
       {
         "type": "command",
-        "bash": "python3 .agents/skills/reliability-kernel/scripts/rk_judge.py --from-hook",
+        "bash": "python .agents/skills/reliability-kernel/scripts/rk_judge.py --from-hook",
         "powershell": "python .agents/skills/reliability-kernel/scripts/rk_judge.py --from-hook",
         "cwd": ".",
         "timeoutSec": 30

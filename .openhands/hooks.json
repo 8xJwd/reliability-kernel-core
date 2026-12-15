@@ -4,7 +4,11 @@
       "matcher": "*",
       "hooks": [
         {
-          "command": "python3 \"$OPENHANDS_PROJECT_DIR/.agents/skills/reliability-kernel/scripts/rk_gate.py\" --platform openhands --event pre_tool",
+          "command": "python \"$OPENHANDS_PROJECT_DIR/.agents/skills/reliability-kernel/scripts/rk_verify_gate.py\" --platform openhands --event pre_tool --check-only",
+          "timeout": 10
+        },
+        {
+          "command": "python \"$OPENHANDS_PROJECT_DIR/.agents/skills/reliability-kernel/scripts/rk_gate.py\" --platform openhands --event pre_tool",
           "timeout": 15
         }
       ]
@@ -15,7 +19,7 @@
       "matcher": "*",
       "hooks": [
         {
-          "command": "python3 \"$OPENHANDS_PROJECT_DIR/.agents/skills/reliability-kernel/scripts/rk_gate.py\" --platform openhands --event post_tool",
+          "command": "python \"$OPENHANDS_PROJECT_DIR/.agents/skills/reliability-kernel/scripts/rk_gate.py\" --platform openhands --event post_tool",
           "timeout": 10
         }
       ]
@@ -26,11 +30,11 @@
       "matcher": "*",
       "hooks": [
         {
-          "command": "python3 \"$OPENHANDS_PROJECT_DIR/.agents/skills/reliability-kernel/scripts/rk_gate.py\" --platform openhands --event stop",
+          "command": "python \"$OPENHANDS_PROJECT_DIR/.agents/skills/reliability-kernel/scripts/rk_gate.py\" --platform openhands --event stop",
           "timeout": 45
         },
         {
-          "command": "python3 \"$OPENHANDS_PROJECT_DIR/.agents/skills/reliability-kernel/scripts/rk_judge.py\" --from-hook",
+          "command": "python \"$OPENHANDS_PROJECT_DIR/.agents/skills/reliability-kernel/scripts/rk_judge.py\" --from-hook",
           "timeout": 30
         }
       ]

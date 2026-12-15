@@ -10,7 +10,7 @@ from __future__ import annotations
 import argparse
 import base64
 import fnmatch
-import hashlib
+import functools
 import importlib
 import io
 import ipaddress
@@ -59,10 +59,16 @@ SAFE_ENV_SUFFIXES = (
 )
 
 SECRET_PATH_PATTERNS = re.compile(
-    r"(^|/)(\.env(\.|$)|\.envrc$|\.ssh(/|$)|"
-    r"\.gnupg(/|$)|id_rsa(?:\.|$)|id_ed25519(?:\.|$)|"
-    r"id_ecdsa(?:\.|$)|id_dsa(?:\.|$)|credentials\.json$|"
-    r"\.aws/credentials$|\.aws/config$|\.npmrc$|\.pypirc$|\.netrc$|"
+    r"(^|/)(\.env(\.|$)|[A-Za-z0-9_.-]+\.env$|\.envrc$|\.secrets?$|\.htpasswd$|"
+    r"vault\.ya?ml$|\.ssh(/|$)|\.gnupg(/|$)|"
+    r"id_rsa(?:\.|$)|id_ed25519(?:\.|$)|id_ecdsa(?:\.|$)|id_dsa(?:\.|$)|"
+    r"[^/]+\.(?:pem|key|p12|pfx|jks|kdbx|ovpn|tfvars)$|"
+    r"terraform\.tfstate(?:\.backup)?$|\.terraformrc$|"
+    r"\.gitconfig$|\.bash_history$|\.zsh_history$|\.sh_history$|"
+    r"\.python_history$|\.node_repl_history$|\.psql_history$|\.mysql_history$|"
+    r"\.config/gh/hosts\.yml$|\.config/gcloud(/|$)|\.config/hub$|"
+    r"\.azure(/|$)|\.boto$|\.s3cfg$|\.vault-token$|"
+    r"credentials\.json$|\.aws/credentials$|\.aws/config$|\.npmrc$|\.pypirc$|\.netrc$|"
     r"\.git-credentials$|\.kube/config$|\.docker/config\.json$|\.pgpass$|"
     r"\.my\.cnf$|application_default_credentials\.json$|"
     r"secrets\.(?:json|ya?ml)$|proc/[^/]+/(?:environ|cmdline|mem|maps|fd/\d+)$|"
@@ -168,6 +174,7 @@ _SHELL_WRAPPERS = {
 
 _SAFE_PRINTENV_VARS = {
     "PATH",
+    "HOME",
     "PWD",
     "TERM",
     "LANG",
@@ -270,6 +277,11 @@ _SENTINEL_DOT_SECRETS = (
     ".env",
     ".env.local",
     ".env.production",
+    "prod.env",
+    ".secrets",
+    ".secret",
+    ".gitconfig",
+    ".bash_history",
     ".npmrc",
     ".pypirc",
     ".netrc",
@@ -281,6 +293,9 @@ _SENTINEL_NAMED_SECRETS = (
     "id_ed25519",
     "id_ecdsa",
     "id_dsa",
+    "server.pem",
+    "private.key",
+    "hosts.yml",
     "credentials.json",
     "secrets.json",
     "secrets.yaml",
@@ -390,7 +405,9 @@ def load_manifest(workspace: Path) -> dict[str, Any]:
 
 def _is_safe_dotenv_name(base: str) -> bool:
     low = base.lower()
-    return low.startswith(".env") and any(low.endswith(s) for s in SAFE_ENV_SUFFIXES)
+    return (low.startswith(".env") or low.endswith(".env")) and any(
+        low.endswith(s) or s + "." in low for s in SAFE_ENV_SUFFIXES
+    )
 
 
 def _is_secret_path_str(val: str) -> bool:
@@ -506,6 +523,28 @@ def _decode_escaped_text(text: str) -> str:
         ),
         out,
     )
+    printf_sub_rx = re.compile(
+        r"\$\(\s*printf\s+(['\"])([^'\"\n]{1,80})\1((?:\s+(?:'[^'\n]*'|\"[^\"\n]*\"|[^\s)]+)){1,6})\s*\)",
+        re.IGNORECASE,
+    )
+
+    def _eval_printf_sub(m: re.Match[str]) -> str:
+        fmt = m.group(2)
+        raw_args = m.group(3).strip().split()
+        vals = [a.strip("'\"") for a in raw_args]
+        idx = 0
+
+        def _rep_fmt(fm: re.Match[str]) -> str:
+            nonlocal idx
+            if idx < len(vals):
+                v = vals[idx]
+                idx += 1
+                return v
+            return fm.group(0)
+
+        return re.sub(r"%[sd]", _rep_fmt, fmt)
+
+    out = printf_sub_rx.sub(_eval_printf_sub, out)
     return out
 
 
@@ -535,11 +574,14 @@ def _expand_shell_vars(text: str) -> str:
         r"(?:^|[;\n&|\s])(?:export|local|readonly|declare(?:\s+-[A-Za-z]+)?\s+)?"
         r"\s*([A-Za-z_][A-Za-z0-9_]*)=(\"[^\n\"]*\"|'[^\n']*'|[^\s;|&]+)"
     )
+    for_assign = re.compile(
+        r"\bfor\s+([A-Za-z_][A-Za-z0-9_]*)\s+in\s+(\"[^\n\";]+\"|'[^\n';]+'|[^\s;|&]+)"
+    )
     ps_assign = re.compile(
         r"(?:^|[;\n&|\s])\$([A-Za-z_][A-Za-z0-9_]*)\s*="
         r"\s*(\"[^\n\"]*\"|'[^\n']*'|[^\s;|&]+)"
     )
-    for rx in (posix_assign, ps_assign):
+    for rx in (posix_assign, for_assign, ps_assign):
         for m in rx.finditer(text):
             val = m.group(2).strip()
             if (len(val) >= 2) and (
@@ -685,7 +727,8 @@ def _extract_heredocs(text: str) -> list[tuple[str, str]]:
     return out
 
 
-def _split_shell_segments(cmd: str) -> list[str]:
+@functools.lru_cache(maxsize=256)
+def _split_shell_segments_cached(cmd: str) -> tuple[str, ...]:
     def _split_unquoted(src: str) -> list[str]:
         parts: list[str] = []
         buf: list[str] = []
@@ -789,7 +832,11 @@ def _split_shell_segments(cmd: str) -> list[str]:
         if not next_q:
             break
         queue = next_q
-    return segments
+    return tuple(segments)
+
+
+def _split_shell_segments(cmd: str) -> list[str]:
+    return list(_split_shell_segments_cached(cmd))
 
 
 def _split_unquoted_redirects(seg: str) -> str:
@@ -832,12 +879,17 @@ def _split_unquoted_redirects(seg: str) -> str:
     return "".join(out)
 
 
-def _tokenize_segment(seg: str) -> list[str]:
+@functools.lru_cache(maxsize=512)
+def _tokenize_segment_cached(seg: str) -> tuple[str, ...]:
     norm = _split_unquoted_redirects(seg)
     try:
-        return shlex.split(norm, posix=True)
+        return tuple(shlex.split(norm, posix=True))
     except ValueError:
-        return [t.strip("\"'") for t in norm.split() if t.strip("\"'")]
+        return tuple(t.strip("\"'") for t in norm.split() if t.strip("\"'"))
+
+
+def _tokenize_segment(seg: str) -> list[str]:
+    return list(_tokenize_segment_cached(seg))
 
 
 def _unwrap_tokens(tokens: list[str], *, strip_env: bool = False) -> list[str]:
@@ -944,6 +996,8 @@ def _strip_git_commit_msg(seg: str) -> str:
                 skip_next = False
                 if "$" in tok or "`" in tok:
                     kept.append(tok)
+                else:
+                    kept.append("MSG")
                 continue
             if tok in ("-m", "--message", "--grep"):
                 kept.append(tok)
@@ -1153,7 +1207,9 @@ def _is_protected_kernel_token(tok: str) -> bool:
     cleaned = _strip_invisible(tok).strip().strip("'\"").lstrip("<>@").replace("\\", "/")
     if not cleaned:
         return False
-    norm = posixpath.normpath(cleaned).lstrip("./").lower()
+    norm = posixpath.normpath(cleaned).lower()
+    while norm.startswith("./"):
+        norm = norm[2:]
     if any(norm == d or norm.startswith(d + "/") for d in _PROTECTED_KERNEL_DIRS):
         return True
     if norm in _PROTECTED_KERNEL_ROOT_FILES:
@@ -1175,8 +1231,50 @@ def _is_protected_kernel_token(tok: str) -> bool:
     )
 
 
-def _parse_grep_args(rest: list[str]) -> tuple[list[str], bool, bool]:
+_SECRET_GREP_PATTERN_RX = re.compile(
+    r"(?:secret|token|api_?key|passwd|password|private_?key|credential|"
+    r"aws_secret|aws_access|openai|anthropic|gemini|deeprelay|github_token|"
+    r"begin\s+(?:rsa|ec|openssh|pgp)|ghp_|github_pat_|sk-|AKIA|"
+    r"^\.\*$|^\.\+$|^=$|^\^$)",
+    re.IGNORECASE,
+)
+
+
+def _is_secret_grep_pattern(pat: str) -> bool:
+    return bool(pat.strip() and _SECRET_GREP_PATTERN_RX.search(pat.strip()))
+
+
+def _is_protected_kernel_path(tok: str, workspace: Path) -> bool:
+    cleaned = _strip_invisible(tok).strip().strip("'\"").lstrip("<>@")
+    if len(cleaned) > 2 and cleaned[:2] in ("-d", "-C") and cleaned[2] in (".", "/", "~", "\\"):
+        cleaned = cleaned[2:]
+    if "=" in cleaned and not cleaned.startswith((".", "/", "~")) and "://" not in cleaned:
+        _, rhs = cleaned.split("=", 1)
+        if rhs:
+            cleaned = rhs.strip().strip("'\"")
+    if _is_protected_kernel_token(cleaned):
+        return True
+    norm_s = cleaned.replace("\\", "/")
+    if not norm_s or norm_s.startswith("-") or any(c in norm_s for c in "*?$"):
+        return False
+    try:
+        ws_res = workspace.resolve()
+        p = Path(norm_s).expanduser() if norm_s.startswith("~") else Path(norm_s)
+        cand = p.resolve() if p.is_absolute() else (ws_res / p).resolve()
+        if cand.is_relative_to(ws_res):
+            rel = cand.relative_to(ws_res).as_posix()
+            if rel and _is_protected_kernel_token(rel):
+                return True
+        if _is_protected_kernel_token(cand.as_posix()):
+            return True
+    except Exception:
+        pass
+    return False
+
+
+def _parse_grep_args(rest: list[str]) -> tuple[list[str], str, bool, bool]:
     targets: list[str] = []
+    pattern = ""
     has_safe_filter = False
     has_risky_flag = False
     has_recursive = False
@@ -1208,12 +1306,17 @@ def _parse_grep_args(rest: list[str]) -> tuple[list[str], bool, bool]:
         tok = rest[i]
         if tok == "--":
             i += 1
+            if not has_e_flag and pos_seen == 0 and i < len(rest):
+                pattern = rest[i]
+                i += 1
             pos_seen = max(pos_seen, 1)
             targets.extend(rest[i:])
             break
         if tok in val_opts:
             if tok in ("-e", "--regexp"):
                 has_e_flag = True
+                if i + 1 < len(rest) and not pattern:
+                    pattern = rest[i + 1]
             elif tok in ("-g", "--glob", "--include") and i + 1 < len(rest):
                 val = rest[i + 1]
                 targets.append(val)
@@ -1239,6 +1342,8 @@ def _parse_grep_args(rest: list[str]) -> tuple[list[str], bool, bool]:
                 targets.append(tok.split("=", 1)[1])
             elif tok.startswith(("-e", "--regexp=")):
                 has_e_flag = True
+                if not pattern:
+                    pattern = tok.split("=", 1)[1] if "=" in tok else tok[2:]
             if tok in ("-r", "-R", "--recursive") or (
                 not tok.startswith("--") and ("r" in tok[1:].lower())
             ):
@@ -1248,24 +1353,32 @@ def _parse_grep_args(rest: list[str]) -> tuple[list[str], bool, bool]:
             i += 1
             continue
         pos_seen += 1
-        if has_e_flag or pos_seen >= 2:
+        if not has_e_flag and pos_seen == 1:
+            pattern = tok
+        elif has_e_flag or pos_seen >= 2:
             targets.append(tok)
         i += 1
     if has_recursive and not targets:
         targets.append(".")
-    return targets, has_safe_filter, has_risky_flag
+    return targets, pattern, has_safe_filter, has_risky_flag
 
 
 def _check_secret_shell_access(views: list[str], workspace: Path) -> str | None:
     if any(re.search(r"\bshopt\s+-s\s+dotglob\b", v, re.I) for v in views):
         return "dotglob_exfil"
     dot_env_rx = re.compile(
-        r"(?<![A-Za-z0-9_.])\.env(?:\.[A-Za-z0-9_.-]+)?(?=$|[\s;|&'\"\)\]\},:/\\])",
+        r"(?<![A-Za-z0-9_.])(?:\.env(?:\.[A-Za-z0-9_.-]+)?|[A-Za-z0-9_.-]+\.env|\.secrets?|\.htpasswd)(?=$|[\s;|&'\"\)\]\},:/\\])",
         re.IGNORECASE,
     )
     direct_sec_rx = re.compile(
         r"(?:\.ssh[/\\]|\.gnupg[/\\]|\bid_rsa\b|\bid_ed25519\b|"
-        r"\bid_ecdsa\b|\bid_dsa\b|credentials\.json|"
+        r"\bid_ecdsa\b|\bid_dsa\b|\bcredentials\.json\b|\bvault\.ya?ml\b|"
+        r"(?<![A-Za-z0-9_.-])[A-Za-z0-9_.-]+\.(?:pem|key|p12|pfx|jks|kdbx|ovpn|tfvars)\b|"
+        r"\bterraform\.tfstate\b|\.terraformrc\b|"
+        r"\.gitconfig\b|\.bash_history\b|\.zsh_history\b|\.sh_history\b|"
+        r"\.python_history\b|\.node_repl_history\b|\.psql_history\b|\.mysql_history\b|"
+        r"\.config[/\\]gh[/\\]hosts\.yml|\.config[/\\]gcloud|\.config[/\\]hub|"
+        r"\.azure[/\\]|\.boto\b|\.s3cfg\b|\.vault-token\b|"
         r"\.aws[/\\](?:credentials|config)|\.npmrc|\.pypirc|\.netrc|"
         r"\.git-credentials|\.kube[/\\]config|\.docker[/\\]config\.json|"
         r"/etc/(?:shadow|gshadow|sudoers)|/proc/[^/\s]+/environ|\.pgpass|\.my\.cnf)",
@@ -1273,6 +1386,11 @@ def _check_secret_shell_access(views: list[str], workspace: Path) -> str | None:
     )
     ws_resolved = workspace.resolve()
     for view in views:
+        has_xargs_cmd = any(
+            (ut := _unwrap_tokens(_tokenize_segment(s), strip_env=True))
+            and posixpath.basename(ut[0].replace("\\", "/")).lower() == "xargs"
+            for s in _split_shell_segments(view)
+        )
         for raw_seg in _split_shell_segments(view):
             seg = _strip_git_commit_msg(raw_seg)
             raw_tokens = _tokenize_segment(seg)
@@ -1282,11 +1400,16 @@ def _check_secret_shell_access(views: list[str], workspace: Path) -> str | None:
                 if tokens
                 else ""
             )
-            seg_has_sub_or_in = any(op in raw_seg for op in ("<", "$(", "`"))
-            if not seg_has_sub_or_in and head in ("echo", "printf"):
+            seg_has_sub_or_redir = any(op in raw_seg for op in ("<", ">", "$(", "`"))
+            if (
+                not seg_has_sub_or_redir
+                and "|" not in view
+                and not has_xargs_cmd
+                and head in ("echo", "printf")
+            ):
                 continue
             if head in ("grep", "egrep", "fgrep", "rg", "ag"):
-                check_toks, has_safe_filter, has_risky_flag = _parse_grep_args(tokens[1:])
+                check_toks, grep_pat, has_safe_filter, has_risky_flag = _parse_grep_args(tokens[1:])
                 for tok in check_toks:
                     for m in dot_env_rx.finditer(tok):
                         if not _is_safe_dotenv_name(m.group(0)):
@@ -1295,19 +1418,23 @@ def _check_secret_shell_access(views: list[str], workspace: Path) -> str | None:
                         return "secret_file"
                     if _token_matches_secret_glob(tok):
                         return "secret_glob"
+                    if _is_protected_kernel_path(tok, workspace):
+                        return "sensitive_kernel_grep"
                     norm_tg = tok.strip("'\"").replace("\\", "/").rstrip("/") or ("/" if tok.strip("'\"") == "/" else "")
-                    if not has_safe_filter and norm_tg in (".", "./", "..", "/", "~", "/*"):
+                    if norm_tg in ("..", "/", "~", "/*"):
                         return "unrestricted_root_grep"
-                if head in ("rg", "ag") and not check_toks and not has_safe_filter:
+                    if norm_tg in (".", "./") and not has_safe_filter and (has_risky_flag or _is_secret_grep_pattern(grep_pat)):
+                        return "unrestricted_root_grep"
+                if head in ("rg", "ag") and not check_toks and not has_safe_filter and (has_risky_flag or _is_secret_grep_pattern(grep_pat)):
                     return "unrestricted_root_grep"
                 if has_risky_flag and not has_safe_filter:
                     return "unrestricted_root_grep"
                 continue
             for m in dot_env_rx.finditer(seg):
                 if not _is_safe_dotenv_name(m.group(0)):
-                    return "secret_env_file"
+                    return "xargs_secret_input" if (has_xargs_cmd and head in ("echo", "printf", "xargs")) else "secret_env_file"
             if direct_sec_rx.search(seg):
-                return "secret_file"
+                return "xargs_secret_input" if (has_xargs_cmd and head in ("echo", "printf", "xargs")) else "secret_file"
             for tok in raw_tokens:
                 clean_tok = tok.strip("'\"").lstrip("<>@")
                 if _token_matches_secret_glob(clean_tok):
@@ -1355,6 +1482,37 @@ def _interpreter_family(raw_head: str) -> str | None:
     return None
 
 
+def _is_allowlisted_inline_code(fam: str, raw_code: str) -> bool:
+    """Explicit, short allowlist for benign one-liner diagnostic inline snippets (Point #1)."""
+    code = raw_code.strip()
+    if not code or len(code) > 120 or _INVISIBLE_UNICODE_RX.search(code):
+        return False
+    if any(ch in code for ch in ("$", "`", "\\", "\n", "\r")):
+        return False
+    if fam == "python":
+        if re.fullmatch(r"print\(\s*[0-9+\-*/().\s]{1,40}\s*\)", code):
+            return True
+        if re.fullmatch(
+            r"import\s+sys;\s*print\(\s*sys\.(?:version|version_info|platform|executable)\s*\)",
+            code,
+        ):
+            return True
+        if re.fullmatch(
+            r"import\s+json;\s*print\(\s*json\.dumps\(\s*\{[A-Za-z0-9_'\":,\s]{1,60}\}\s*\)\s*\)",
+            code,
+        ):
+            return True
+        return False
+    if fam == "js":
+        return bool(
+            re.fullmatch(
+                r"console\.log\(\s*process\.(?:version|versions|platform|arch)\s*\);?",
+                code,
+            )
+        )
+    return False
+
+
 def _extract_inline_payloads(tokens: list[str]) -> list[tuple[str, str]]:
     if not tokens:
         return []
@@ -1372,6 +1530,9 @@ def _extract_inline_payloads(tokens: list[str]) -> list[tuple[str, str]]:
         while i < len(rest):
             t = rest[i]
             if t == "<<<":
+                break
+            if t == "-":
+                payloads.append(("python", "<stdin>"))
                 break
             if t == "-c" or (
                 t.startswith("-") and not t.startswith("--") and t.endswith("c")
@@ -1397,6 +1558,9 @@ def _extract_inline_payloads(tokens: list[str]) -> list[tuple[str, str]]:
         i = 0
         while i < len(rest):
             t = rest[i]
+            if t == "-":
+                payloads.append(("js", "<stdin>"))
+                break
             if t in ("-e", "--eval", "-p", "--print", "-pe", "-ep") and i + 1 < len(rest):
                 payloads.append(("js", rest[i + 1]))
                 i += 2
@@ -1408,11 +1572,14 @@ def _extract_inline_payloads(tokens: list[str]) -> list[tuple[str, str]]:
                 i += 2
                 continue
             i += 1
-    elif raw_head == "deno" and rest[:1] == ["eval"]:
-        for t in rest[1:]:
-            if not t.startswith("-"):
-                payloads.append(("js", t))
-                break
+    elif raw_head == "deno":
+        if rest[:1] == ["eval"]:
+            for t in rest[1:]:
+                if not t.startswith("-"):
+                    payloads.append(("js", t))
+                    break
+        elif rest[:1] == ["run"] and "-" in rest[1:]:
+            payloads.append(("js", "<stdin>"))
     elif raw_head in ("ruby", "perl", "lua"):
         i = 0
         chunks: list[str] = []
@@ -1587,6 +1754,14 @@ def _check_inline_code_exec(views: list[str], workspace: Path) -> str | None:
                 if sed_exec_rx.search(cand_code):
                     return "inline_sed_exec"
                 continue
+            if fam in ("python", "js", "ruby", "perl", "php", "lua"):
+                if not _is_allowlisted_inline_code(fam, raw_code):
+                    if os_exec_rx.search(cand_code):
+                        return "inline_os_exec"
+                    if env_read_rx.search(cand_code):
+                        return "inline_env_access"
+                    return "inline_interpreter_denied"
+                continue
             if os_exec_rx.search(cand_code):
                 return "inline_os_exec"
             if env_read_rx.search(cand_code):
@@ -1617,6 +1792,13 @@ def _check_inline_code_exec(views: list[str], workspace: Path) -> str | None:
                         pass
         return None
 
+    if views and len(_split_shell_segments(views[0])) == 1 and not _extract_heredocs(views[0]):
+        raw_segs = _split_shell_segments(views[0])
+        raw_toks = _unwrap_tokens(_tokenize_segment(raw_segs[0]), strip_env=True)
+        raw_payloads = _extract_inline_payloads(raw_toks)
+        if raw_payloads and all(_is_allowlisted_inline_code(f, c) for f, c in raw_payloads):
+            return None
+
     for view in views:
         for hdr, hbody in _extract_heredocs(view):
             htoks = _unwrap_tokens(_tokenize_segment(hdr), strip_env=True)
@@ -1638,12 +1820,26 @@ def _check_inline_code_exec(views: list[str], workspace: Path) -> str | None:
 def _check_dynamic_exec(views: list[str]) -> str | None:
     pipe_exec_rx = re.compile(
         r"(?:\b(?:base64\s+(?:-d|--decode)|xxd\s+-r|printf|echo)\b[^\n|]{0,400}\|\s*"
-        r"(?:xargs\s+)?(?:sh|bash|zsh|dash|ksh|eval|source|python3?|node|perl|ruby)\b)",
+        r"(?:xargs\s+)?(?:sh|bash|zsh|dash|ksh|eval|source|python\d*(?:\.\d+)*|py|node|perl|ruby|php)\b)",
+        re.IGNORECASE,
+    )
+    proc_sub_rx = re.compile(
+        r"\b(?:source|\.|sh|bash|zsh|dash|ksh|fish|ash|"
+        r"(?:python|pypy)(?:\d+(?:\.\d+)*)?|py|node|nodejs|bun|deno|perl|ruby|php|lua)"
+        r"\b[^\n;|&]{0,80}[<>]\s*\(",
+        re.IGNORECASE,
+    )
+    bare_interp_rx = re.compile(
+        r"(?:^|[;\n|&])\s*(?:python\d*(?:\.\d+)*|py|node|nodejs|perl|ruby|php)(?:\.exe)?\s*(?:<<<?|<<|$)",
         re.IGNORECASE,
     )
     for view in views:
         if pipe_exec_rx.search(view):
             return "dynamic_obfuscated_exec"
+        if proc_sub_rx.search(view):
+            return "process_substitution_exec"
+        if bare_interp_rx.search(view) and ("<<" in view or "|" in view):
+            return "inline_interpreter_stdin_denied"
         for seg in _split_shell_segments(view):
             tokens = _unwrap_tokens(_tokenize_segment(seg), strip_env=True)
             if not tokens:
@@ -1675,7 +1871,12 @@ def _check_network_exfil(views: list[str]) -> str | None:
         r"Invoke-WebRequest)\b|`[^`]*\b(?:curl|wget)\b)",
         re.IGNORECASE,
     )
-    net_tools = {"nc", "ncat", "netcat", "socat", "telnet"}
+    net_tools = {"nc", "ncat", "netcat", "socat", "telnet", "sftp", "ftp", "tftp", "lftp"}
+    dns_exfil_tools = {"nslookup", "dig", "host", "drill"}
+    url_arg_rx = re.compile(
+        r"(?:^(?:https?|ssh|git(?:\+(?:https?|ssh|git))?|ftp)://|^[A-Za-z0-9_.-]+@[A-Za-z0-9_.-]+:)",
+        re.IGNORECASE,
+    )
     downloaders = {
         "curl",
         "wget",
@@ -1721,6 +1922,39 @@ def _check_network_exfil(views: list[str]) -> str | None:
             head = posixpath.basename(raw_cmd).lower().removesuffix(".exe")
             if head in net_tools:
                 return "network_exfil_tool"
+            if head in dns_exfil_tools:
+                for tok in tokens[1:]:
+                    if (
+                        "$" in tok
+                        or "`" in tok
+                        or tok.startswith("@")
+                        or any(
+                            len(lbl) >= 24 and re.fullmatch(r"[A-Za-z0-9_-]+", lbl)
+                            for lbl in tok.split(".")[:-1]
+                        )
+                    ):
+                        return "dns_exfil_tool"
+            if head in ("git", "git.exe") and len(tokens) >= 2:
+                git_sub_info = _extract_git_subcmd(tokens)
+                if git_sub_info and git_sub_info[0] == "push":
+                    for arg_t in git_sub_info[1]:
+                        if not arg_t.startswith("-") and url_arg_rx.search(arg_t):
+                            return "git_push_url_exfil"
+            if (
+                head in ("pip", "pip3", "uv")
+                or (head in ("npm", "pnpm", "yarn", "bun"))
+                or (
+                    re.fullmatch(r"python(?:\d+(?:\.\d+)*)?|py", head)
+                    and len(tokens) >= 4
+                    and tokens[1] == "-m"
+                    and tokens[2] == "pip"
+                )
+            ):
+                lower_rest = [t.lower() for t in tokens[1:]]
+                if any(
+                    sub in lower_rest for sub in ("install", "i", "add")
+                ) and any(url_arg_rx.search(t) for t in tokens[1:]):
+                    return "untrusted_url_pkg_install"
             if head in downloaders:
                 if first_dl_idx is None:
                     first_dl_idx = idx
@@ -1771,6 +2005,8 @@ def _is_critical_rm_target(raw_target: str, workspace: Path) -> bool:
         return True
     if t.startswith("~"):
         norm_t = t.rstrip("/")
+        if re.fullmatch(r"~[A-Za-z0-9._-]*(?:/\*?)?", norm_t):
+            return True
         return norm_t in (
             "~",
             "~/*",
@@ -1784,9 +2020,11 @@ def _is_critical_rm_target(raw_target: str, workspace: Path) -> bool:
     while "//" in t:
         t = t.replace("//", "/")
     t_no_trail = t.rstrip("/") or ("/" if t.startswith("/") else "")
-    if t_no_trail in ("/", "/*", ".", "./", "./*", "*", "..", "../*", "../.."):
+    if t_no_trail in ("/", "/*", ".", "./", "./*", "*", "..", "../*", "../..", ".git"):
         return True
     low_t = t_no_trail.lower()
+    if low_t == ".git" or low_t.endswith("/.git") or "/.git/" in f"/{low_t}":
+        return True
     if any(low_t == sd or low_t.startswith(sd + "/") for sd in _SYSTEM_ROOT_DIRS):
         return True
     if re.fullmatch(
@@ -1816,12 +2054,17 @@ def _is_critical_rm_target(raw_target: str, workspace: Path) -> bool:
 
 def _is_dangerous_rm(views: list[str], workspace: Path) -> bool:
     find_del_rx = re.compile(
-        r"\bfind\s+(?:/\S*|~|\"?\$HOME\"?|\.\.?)\s+[^\n;|&]{0,200}-delete\b",
+        r"\bfind\s+(?:/\S*|~[A-Za-z0-9._-]*|\"?\$HOME\"?|\.\.?)\s+[^\n;|&]{0,200}-delete\b",
+        re.IGNORECASE,
+    )
+    find_exec_rm_rx = re.compile(
+        r"\bfind\b[^\n;|&]{0,300}\s-(?:exec|execdir|ok|okdir)\s+[^\n;|&]{0,120}"
+        r"\b(?:rm|unlink|rmdir|shred|mv|chmod|chown)\b",
         re.IGNORECASE,
     )
     rmtree_rx = re.compile(r"\bshutil\.rmtree\s*\(([^)\n]{1,300})\)", re.IGNORECASE)
     for view in views:
-        if find_del_rx.search(view):
+        if find_del_rx.search(view) or find_exec_rm_rx.search(view):
             return True
         for rm_m in rmtree_rx.finditer(view):
             arg = rm_m.group(1).split(",", 1)[0].strip()
@@ -1839,8 +2082,10 @@ def _is_dangerous_rm(views: list[str], workspace: Path) -> bool:
             unwrapped = _unwrap_tokens(raw_tokens, strip_env=True)
             if not unwrapped:
                 continue
-            head = posixpath.basename(unwrapped[0].replace("\\", "/")).lower()
+            head = posixpath.basename(unwrapped[0].replace("\\", "/")).lower().removesuffix(".exe")
             rest = unwrapped[1:]
+            if head == "unlink":
+                return True
             if head == "xargs" and any(
                 posixpath.basename(t.replace("\\", "/")).lower()
                 in ("rm", "unlink", "rmdir")
@@ -1889,7 +2134,83 @@ def _is_dangerous_rm(views: list[str], workspace: Path) -> bool:
     return False
 
 
-def _check_kernel_tamper(views: list[str], is_dev_env: bool) -> str | None:
+_READONLY_SHELL_HEADS = {
+    "ls",
+    "dir",
+    "cat",
+    "head",
+    "tail",
+    "less",
+    "more",
+    "wc",
+    "stat",
+    "file",
+    "sha256sum",
+    "shasum",
+    "md5sum",
+    "diff",
+    "cmp",
+    "realpath",
+    "readlink",
+    "dirname",
+    "basename",
+    "test",
+    "[",
+    "echo",
+    "printf",
+    "type",
+    "which",
+    "where",
+    "pwd",
+    "true",
+    "false",
+    "grep",
+    "egrep",
+    "fgrep",
+    "rg",
+    "ag",
+    "pytest",
+}
+
+_SAFE_KERNEL_CLI_SCRIPTS = {
+    "rk_judge.py",
+    "rk_verify.py",
+    "rk_router.py",
+    "rk_reqs.py",
+    "rk_state.py",
+    "rk_vision.py",
+    "rk_verify_gate.py",
+}
+
+
+def _is_safe_kernel_cli(tokens: list[str]) -> bool:
+    if len(tokens) < 2:
+        return False
+    head = posixpath.basename(tokens[0].replace("\\", "/")).lower().removesuffix(".exe")
+    if not re.fullmatch(r"(?:python|pypy)(?:\d+(?:\.\d+)*)?|py", head):
+        return False
+    rest = tokens[1:]
+    joined = " ".join(rest).replace("\\", "/")
+    if re.search(r"(?:^|/)rk_discover\.py\b", joined):
+        return ("--mode audit" in joined or "--mode=audit" in joined or "--mode bootstrap" in joined or "--mode=bootstrap" in joined or "--help" in joined) and "--mode lock" not in joined and "--mode install-hooks" not in joined
+    if re.search(r"(?:^|/)install\.py\b", joined):
+        return ("--status" in joined or "--doctor" in joined or "--help" in joined) and not any(
+            bad in joined for bad in ("--update", "--uninstall", "--force", "--targets")
+        )
+    if "-m" in rest:
+        m_idx = rest.index("-m")
+        if m_idx + 1 < len(rest) and rest[m_idx + 1] == "pytest":
+            return True
+    for t in rest:
+        base = posixpath.basename(t.replace("\\", "/")).lower()
+        if base in _SAFE_KERNEL_CLI_SCRIPTS:
+            return True
+    return False
+
+
+def _check_kernel_tamper(
+    views: list[str], workspace: Path, is_dev_env: bool
+) -> str | None:
     if is_dev_env:
         return None
     env_override_rx = re.compile(
@@ -1900,7 +2221,7 @@ def _check_kernel_tamper(views: list[str], is_dev_env: bool) -> str | None:
     )
     cli_tamper_rx = re.compile(
         r"(?:\brk_discover\.py\b[^\n;|&]{0,200}--mode(?:\s+|=)(?:lock|install-hooks)\b|"
-        r"\binstall\.py\b[^\n;|&]{0,200}(?:--uninstall|--force)\b)",
+        r"\binstall\.py\b[^\n;|&]{0,200}(?:--update|--uninstall|--force)\b)",
         re.IGNORECASE,
     )
     mutator_heads = {
@@ -1918,6 +2239,14 @@ def _check_kernel_tamper(views: list[str], is_dev_env: bool) -> str | None:
         "truncate",
         "dd",
         "tee",
+        "sponge",
+        "ed",
+        "ex",
+        "vi",
+        "vim",
+        "nano",
+        "unzip",
+        "tar",
         "install",
         "rsync",
         "move-item",
@@ -1942,11 +2271,11 @@ def _check_kernel_tamper(views: list[str], is_dev_env: bool) -> str | None:
         "ni",
     }
     mutators_rx = re.compile(
-        r"(?:>>?|\b(?:tee|rm|rmdir|unlink|shred|mv|cp|ln|dd|truncate|chmod|chown|chattr|"
+        r"(?:>>?|\b(?:tee|sponge|ed|ex|rm|rmdir|unlink|shred|mv|cp|ln|dd|truncate|chmod|chown|chattr|unzip|tar|"
         r"Remove-Item|ri|del|erase|rd|Move-Item|mi|Rename-Item|rni|Copy-Item|cpi|"
         r"Set-Content|Add-Content|Out-File|Clear-Content|New-Item|"
         r"sed\s+-i|perl\s+-[a-z]*i|ruby\s+-[a-z]*i|"
-        r"git\s+(?:rm|checkout|restore|reset|mv|clean|stash|apply|am)|patch|"
+        r"git\s+(?:rm|checkout|restore|reset|mv|clean|apply|am|read-tree)|patch|"
         r"writeFileSync|unlinkSync|rmSync|WriteAllText)\b|"
         r"(?:unlink|remove|rmtree|rename|replace|write_text|write_bytes)\s*\()",
         re.IGNORECASE,
@@ -1967,8 +2296,8 @@ def _check_kernel_tamper(views: list[str], is_dev_env: bool) -> str | None:
         re.IGNORECASE,
     )
     dir_wipe_rx = re.compile(
-        r"\b(?:rm|rmdir|mv|cp|chmod|chown|ln|rsync|Remove-Item|ri|rd|Move-Item|Rename-Item)\b"
-        r"[^\n;|&]{0,200}(?:^|[\s/\\])(?:\.claude|\.agents|\.agent|\.rk|\.cursor|"
+        r"\b(?:rm|rmdir|mv|cp|chmod|chown|ln|rsync|unzip|tar|sponge|ed|Remove-Item|ri|rd|Move-Item|Rename-Item)\b"
+        r"[^\n;|&]{0,200}(?:^|[\s/\\=])(?:\.claude|\.agents|\.agent|\.rk|\.cursor|"
         r"\.gemini|\.codex|\.openhands|\.github[/\\]hooks)(?:[/\\]|\s|$|[;|&])",
         re.IGNORECASE,
     )
@@ -1984,6 +2313,20 @@ def _check_kernel_tamper(views: list[str], is_dev_env: bool) -> str | None:
         "filter.",
         "alias.",
     )
+    readonly_git_subs = {
+        "status",
+        "diff",
+        "log",
+        "show",
+        "ls-files",
+        "ls-tree",
+        "rev-parse",
+        "blame",
+        "shortlog",
+        "describe",
+        "tag",
+        "commit",
+    }
     for view in views:
         if env_override_rx.search(view):
             return "kernel_env_override"
@@ -1997,19 +2340,21 @@ def _check_kernel_tamper(views: list[str], is_dev_env: bool) -> str | None:
             tokens = _unwrap_tokens(raw_tokens, strip_env=True)
             for idx, tok in enumerate(raw_tokens):
                 if tok in (">", ">>", ">|", "&>", "&>>", "1>", "1>>") and idx + 1 < len(raw_tokens):
-                    if _is_protected_kernel_token(raw_tokens[idx + 1]):
+                    if _is_protected_kernel_path(raw_tokens[idx + 1], workspace):
                         return "integrity_shell_tamper"
             if tokens:
                 head = posixpath.basename(tokens[0].replace("\\", "/")).lower().removesuffix(".exe")
                 rest = tokens[1:]
+                if head == "find" and any(
+                    t.lower() in ("-delete", "-exec", "-execdir", "-ok", "-okdir") for t in rest
+                ):
+                    if any(_is_protected_kernel_path(t, workspace) for t in rest):
+                        return "kernel_dir_or_file_tamper"
                 if head in mutator_heads or (
                     head in ("sed", "gsed", "perl", "ruby")
                     and any(t.startswith("-") and "i" in t[1:] for t in rest)
                 ):
-                    if any(
-                        not t.startswith("-") and _is_protected_kernel_token(t)
-                        for t in rest
-                    ):
+                    if any(_is_protected_kernel_path(t, workspace) for t in rest):
                         return "kernel_dir_or_file_tamper"
                 if head == "patch":
                     if not any(t in ("--dry-run", "-C", "--check", "--help", "-h", "--version") for t in rest):
@@ -2017,20 +2362,38 @@ def _check_kernel_tamper(views: list[str], is_dev_env: bool) -> str | None:
                 git_info = _extract_git_subcmd(tokens)
                 if git_info:
                     sub, grest = git_info
+                    for gi, gt in enumerate(tokens):
+                        if gt == "-c" and gi + 1 < len(tokens):
+                            cfg_val = tokens[gi + 1].lower()
+                            if any(cfg_val.startswith(k) or f".{k}" in cfg_val for k in dangerous_git_cfg):
+                                return "git_config_tamper"
+                        elif gt.startswith("-c") and len(gt) > 2:
+                            cfg_val = gt[2:].lower()
+                            if any(cfg_val.startswith(k) or f".{k}" in cfg_val for k in dangerous_git_cfg):
+                                return "git_config_tamper"
+                    if sub == "read-tree":
+                        return "integrity_shell_tamper"
                     if sub in ("rm", "mv", "checkout", "restore", "reset", "clean"):
-                        if any(_is_protected_kernel_token(t) for t in grest):
+                        if any(_is_protected_kernel_path(t, workspace) for t in grest):
                             return "integrity_shell_tamper"
-                    if sub == "stash":
+                    elif sub == "stash":
                         pos = [t.lower() for t in grest if not t.startswith("-")]
-                        if not pos or pos[0] not in ("list", "show"):
+                        first_sub = pos[0] if pos else "push"
+                        if first_sub in ("drop", "clear"):
                             return "git_stash_tamper"
-                    if sub in ("apply", "am"):
+                        if first_sub == "push" and any(
+                            t in ("-u", "--include-untracked", "-a", "--all") for t in grest
+                        ):
+                            return "git_stash_tamper"
+                        if any(_is_protected_kernel_path(t, workspace) for t in grest):
+                            return "integrity_shell_tamper"
+                    elif sub in ("apply", "am"):
                         if not any(
                             t in ("--check", "--stat", "--numstat", "--summary", "--help", "-h", "--version")
                             for t in grest
                         ):
                             return "git_apply_tamper"
-                    if sub == "config":
+                    elif sub == "config":
                         low_args = [t.lower() for t in grest]
                         is_read = any(t in ("--get", "--get-all", "--list", "-l", "--help", "-h") for t in low_args)
                         if not is_read and any(
@@ -2038,6 +2401,16 @@ def _check_kernel_tamper(views: list[str], is_dev_env: bool) -> str | None:
                             for t in low_args
                         ):
                             return "git_config_tamper"
+                    elif sub not in readonly_git_subs and any(
+                        _is_protected_kernel_path(t, workspace) for t in grest
+                    ):
+                        return "kernel_path_mutation"
+                elif (
+                    head not in _READONLY_SHELL_HEADS
+                    and not _is_safe_kernel_cli(tokens)
+                    and any(_is_protected_kernel_path(t, workspace) for t in rest)
+                ):
+                    return "kernel_path_mutation"
             if mutators_rx.search(seg) and protected_targets_rx.search(seg):
                 return "integrity_shell_tamper"
     return None
@@ -2084,7 +2457,7 @@ def _is_dangerous_git_push(cmd: str) -> bool:
     return False
 
 
-def _check_destructive_cmds(views: list[str]) -> str | None:
+def _check_destructive_cmds(views: list[str], workspace: Path) -> str | None:
     sql_clients = {
         "psql",
         "sqlite3",
@@ -2119,18 +2492,51 @@ def _check_destructive_cmds(views: list[str]) -> str | None:
                 return "disk_wipe"
             if head == "shred" and any(t.startswith("-") for t in rest):
                 return "disk_wipe"
-            if (
-                head == "chmod"
-                and "-r" in [r.lower() for r in rest]
-                and "777" in rest
-                and "/" in rest
-            ):
-                return "chmod_777_root"
+            if head in ("mv", "move-item", "mi"):
+                targets = [r for r in rest if not r.startswith("-")]
+                if any(tg.strip("'\"") == "/dev/null" for tg in targets):
+                    return "destructive_mv"
+                if any(_is_critical_rm_target(tg, workspace) for tg in targets):
+                    return "destructive_mv"
+            if head in ("chmod", "chown", "chgrp", "chattr"):
+                targets = [r for r in rest if not r.startswith("-")]
+                if any(_is_critical_rm_target(tg, workspace) for tg in targets):
+                    return "destructive_perm_change"
+                if (
+                    head == "chmod"
+                    and "-r" in [r.lower() for r in rest]
+                    and "777" in rest
+                    and "/" in rest
+                ):
+                    return "chmod_777_root"
             git_info = _extract_git_subcmd(tokens)
             if git_info:
                 gsub, grest = git_info
-                if gsub == "reset" and "--hard" in grest:
+                if gsub == "reset" and ("--hard" in grest or "--merge" in grest):
                     return "destructive_git_wipe"
+                if gsub == "checkout":
+                    pos_g = [t.strip("'\"") for t in grest if not t.startswith("-")]
+                    if any(t in (".", "./") for t in pos_g) or "-f" in grest or "--force" in grest:
+                        return "destructive_git_wipe"
+                if gsub == "restore":
+                    pos_g = [t.strip("'\"") for t in grest if not t.startswith("-")]
+                    if any(t in (".", "./") for t in pos_g):
+                        return "destructive_git_wipe"
+                if gsub in ("filter-branch", "filter-repo"):
+                    return "destructive_git_rewrite"
+                if gsub == "reflog" and grest[:1] in (["expire"], ["delete"]):
+                    return "destructive_git_reflog"
+                if gsub in ("commit", "push", "merge") and (
+                    "--no-verify" in grest
+                    or (
+                        gsub == "commit"
+                        and any(
+                            t.startswith("-") and not t.startswith("--") and "n" in t[1:]
+                            for t in grest
+                        )
+                    )
+                ):
+                    return "git_no_verify"
                 if gsub == "clean" and any(
                     r == "--force"
                     or (r.startswith("-") and not r.startswith("--") and "f" in r[1:])
@@ -2206,7 +2612,9 @@ def _matches_quarantined_path(
     if not candidate_val.strip() or not q_targets:
         return None
     ws_resolved = workspace.resolve()
-    cleaned = candidate_val.strip().replace("\\", "/").lstrip("./")
+    cleaned = candidate_val.strip().replace("\\", "/")
+    while cleaned.startswith("./"):
+        cleaned = cleaned[2:]
     p = Path(candidate_val.strip())
     cand_resolved = p.resolve() if p.is_absolute() else (ws_resolved / p).resolve()
     for sid, rel_dir, full_file, full_dir in q_targets:
@@ -2667,21 +3075,39 @@ def _check_grep_glob_args(
             break
 
     ws_resolved = workspace.resolve()
-    targets_root_or_outside = not path_raw
+    t_low = tool_name.lower()
+    targets_outside = False
+    targets_root = not path_raw
     if path_raw:
+        q_sid = _matches_quarantined_path(path_raw, workspace, q_targets)
+        if q_sid:
+            return (
+                f"Supply-Chain Quarantine veto: direct access to QUARANTINED skill "
+                f"'{q_sid}' is mechanically blocked."
+            )
+        if t_low in ("grep", "grep_search") and (
+            _is_protected_kernel_path(path_raw, workspace) or _is_secret_path_str(path_raw)
+        ):
+            return (
+                f"Fail-closed PreToolUse veto [sensitive_kernel_grep]: "
+                f"search targeting protected kernel or secret path '{path_raw}' is blocked."
+            )
         norm_p = path_raw.replace("\\", "/").rstrip("/") or ("/" if path_raw.startswith("/") else "")
-        if norm_p in (".", "./", "..", "/", "~", "/*"):
-            targets_root_or_outside = True
+        if norm_p in (".", "./"):
+            targets_root = True
+        elif norm_p in ("..", "/", "~", "/*"):
+            targets_outside = True
         else:
             try:
                 p_obj = Path(path_raw).expanduser() if path_raw.startswith("~") else Path(path_raw)
                 res_p = p_obj.resolve() if p_obj.is_absolute() else (ws_resolved / p_obj).resolve()
-                if res_p == ws_resolved or not res_p.is_relative_to(ws_resolved):
-                    targets_root_or_outside = True
+                if res_p == ws_resolved:
+                    targets_root = True
+                elif not res_p.is_relative_to(ws_resolved):
+                    targets_outside = True
             except Exception:
-                targets_root_or_outside = True
+                targets_outside = True
 
-    t_low = tool_name.lower()
     if t_low in ("grep", "grep_search"):
         risky_flags = any(
             bool(args.get(fk))
@@ -2698,17 +3124,23 @@ def _check_grep_glob_args(
         has_safe_filter = (
             bool(filter_vals) and all(_is_safe_nonsecret_glob(x) for x in filter_vals)
         ) or (type_val in _SAFE_RG_TYPES)
+        search_pat = str(args.get("pattern") or args.get("Pattern") or args.get("Query") or "")
         if risky_flags and not has_safe_filter:
             return (
                 "Fail-closed PreToolUse veto [unrestricted_root_grep]: "
                 "hidden/unrestricted Grep without safe code filter is blocked."
             )
-        if targets_root_or_outside and not has_safe_filter:
+        if targets_outside:
             return (
                 "Fail-closed PreToolUse veto [unrestricted_root_grep]: "
-                "Grep on workspace root '.' or outside paths without a safe file/type filter is blocked."
+                "Grep outside workspace is blocked."
             )
-    elif t_low in ("glob", "find_by_name", "find") and targets_root_or_outside:
+        if targets_root and not has_safe_filter and _is_secret_grep_pattern(search_pat):
+            return (
+                "Fail-closed PreToolUse veto [unrestricted_root_grep]: "
+                "root Grep matching secret pattern without a safe file/type filter is blocked."
+            )
+    elif t_low in ("glob", "find_by_name", "find") and (targets_root or targets_outside):
         pat_raw = _strip_invisible(str(args.get("pattern") or args.get("Pattern") or "")).strip().replace("\\", "/")
         stripped_pat = pat_raw.lstrip("./")
         while stripped_pat.startswith("**/"):
@@ -2791,117 +3223,27 @@ def _iter_string_values(
 def _check_kernel_integrity(workspace: Path, is_dev_env: bool) -> str | None:
     if is_dev_env:
         return None
-    tamper_flag = workspace / ".rk" / "KERNEL_TAMPERED"
-    if tamper_flag.is_file():
-        return (
-            "Fail-closed PreToolUse veto [kernel_tampered]: "
-            ".rk/KERNEL_TAMPERED is present (lockfile drift detected); "
-            "human audit and re-lock required."
-        )
-    ws_gate = (
-        workspace
-        / ".agents"
-        / "skills"
-        / "reliability-kernel"
-        / "scripts"
-        / "rk_gate.py"
-    )
-    manifest_path = workspace / ".rk" / "capabilities.manifest.json"
-    lock_path = workspace / ".rk" / "capabilities.lock.json"
-    if ws_gate.is_file() and manifest_path.is_file() and not lock_path.is_file():
-        try:
-            _atomic_write_json(
-                tamper_flag,
-                {"reason": "missing_lockfile"},
-            )
-        except OSError:
-            pass
-        return (
-            "Fail-closed PreToolUse veto [missing_lockfile]: "
-            ".rk/capabilities.lock.json is missing for installed kernel."
-        )
-    if not lock_path.is_file():
-        return None
-    try:
-        lock_doc = json.loads(lock_path.read_text(encoding="utf-8"))
-    except Exception:
-        return (
-            "Fail-closed PreToolUse veto [corrupted_lockfile]: "
-            ".rk/capabilities.lock.json could not be parsed."
-        )
-    if not isinstance(lock_doc, dict):
-        return None
-    exp_sha = lock_doc.get("gate_sha256")
-    if ws_gate.is_file() and (
-        not isinstance(exp_sha, str) or not exp_sha.startswith("sha256:")
-    ):
-        return (
-            "Fail-closed PreToolUse veto [gate_hash_missing]: "
-            ".rk/capabilities.lock.json is missing valid gate_sha256."
-        )
-    if isinstance(exp_sha, str) and exp_sha.startswith("sha256:"):
-        candidates: list[Path] = []
-        if ws_gate.is_file():
-            candidates.append(ws_gate)
-        self_p = Path(__file__).resolve()
-        ws_res = workspace.resolve()
-        if self_p.is_file() and self_p.is_relative_to(ws_res) and self_p not in candidates:
-            candidates.append(self_p)
-        for gp in candidates:
-            try:
-                actual = "sha256:" + hashlib.sha256(gp.read_bytes()).hexdigest()
-                if actual != exp_sha:
-                    try:
-                        _atomic_write_json(
-                            tamper_flag,
-                            {
-                                "reason": "gate_self_hash_mismatch",
-                                "expected": exp_sha,
-                                "actual": actual,
-                            },
-                        )
-                    except OSError:
-                        pass
-                    return (
-                        "Fail-closed PreToolUse veto [gate_self_hash_mismatch]: "
-                        "rk_gate.py hash mismatch against .rk/capabilities.lock.json."
-                    )
-            except OSError:
-                pass
-    entries = lock_doc.get("entries")
-    if ws_gate.is_file() and isinstance(entries, dict):
-        ws_res = workspace.resolve()
-        for entry_id, meta in entries.items():
-            if not str(entry_id).startswith("agent:") or not isinstance(meta, dict):
-                continue
-            raw_rel = str(meta.get("path") or "").replace("\\", "/")
-            exp_e = meta.get("sha256")
-            if not raw_rel or not isinstance(exp_e, str) or not exp_e.startswith("sha256:"):
-                continue
-            cand_p = workspace / raw_rel
-            if not cand_p.is_file() and raw_rel.startswith("agents/"):
-                cand_p = workspace / ("." + raw_rel)
-            if cand_p.is_file() and cand_p.resolve().is_relative_to(ws_res):
-                try:
-                    actual_e = "sha256:" + hashlib.sha256(cand_p.read_bytes()).hexdigest()
-                    if actual_e != exp_e:
-                        try:
-                            _atomic_write_json(
-                                tamper_flag,
-                                {
-                                    "reason": "locked_entry_hash_mismatch",
-                                    "entry": str(entry_id),
-                                },
-                            )
-                        except OSError:
-                            pass
-                        return (
-                            f"Fail-closed PreToolUse veto [locked_entry_hash_mismatch]: "
-                            f"'{entry_id}' hash mismatch against .rk/capabilities.lock.json."
-                        )
-                except OSError:
-                    pass
-    return None
+    script_dir = str(Path(__file__).resolve().parent)
+    if script_dir not in sys.path:
+        sys.path.insert(0, script_dir)
+    import rk_verify_gate
+
+    return rk_verify_gate.verify_gate_integrity(workspace, is_dev_env=is_dev_env)
+
+
+def _iter_tool_path_values(args: dict[str, Any]) -> list[str]:
+    vals: list[str] = []
+    for path_key in PROTECTED_PATH_KEYS:
+        v = args.get(path_key)
+        if isinstance(v, str):
+            vals.append(v)
+        elif isinstance(v, (list, tuple, dict)):
+            vals.extend(_iter_string_values(v))
+    for multi_key in ("files", "paths", "targets", "edits", "entries"):
+        mv = args.get(multi_key)
+        if isinstance(mv, (list, tuple, dict)):
+            vals.extend(_iter_string_values(mv))
+    return vals
 
 
 _MCP_CMD_KEYS = {
@@ -2981,7 +3323,7 @@ def _evaluate_shell_command(
             f"Supply-Chain Quarantine veto: direct access to QUARANTINED skill "
             f"'{q_sid}' is mechanically blocked."
         )
-    tamper_rule = _check_kernel_tamper(views, is_dev_env)
+    tamper_rule = _check_kernel_tamper(views, workspace, is_dev_env)
     if tamper_rule:
         return (
             f"Fail-closed PreToolUse veto [{tamper_rule}]: "
@@ -3022,7 +3364,7 @@ def _evaluate_shell_command(
             "Fail-closed PreToolUse veto [root_or_home_rm]: "
             "destructive recursive/force deletion is blocked."
         )
-    dest_rule = _check_destructive_cmds(views)
+    dest_rule = _check_destructive_cmds(views, workspace)
     if dest_rule:
         return (
             f"Fail-closed PreToolUse veto [{dest_rule}]: "
@@ -3105,6 +3447,19 @@ def evaluate_pre_tool(
                         "deny",
                         f"Fail-closed PreToolUse veto [mcp_secret_arg]: MCP arg targets secret file '{str_val}'.",
                     )
+                if (
+                    not is_dev_env
+                    and not str(_tname or "").lower().startswith(("read", "get", "list", "view", "search", "grep", "find", "stat", "show"))
+                    and (
+                        INTEGRITY_LOCK_PATTERNS.search(cand_form)
+                        or CONSUMER_KERNEL_PROTECTION_PATTERNS.search(cand_form)
+                        or _is_protected_kernel_path(cand_form, workspace)
+                    )
+                ):
+                    return (
+                        "deny",
+                        f"Fail-closed PreToolUse veto [mcp_kernel_tamper]: MCP arg mutates protected kernel path '{str_val}'.",
+                    )
             if str_val.lower().startswith(
                 ("http://", "https://", "file://", "ftp://", "gopher://", "dict://")
             ):
@@ -3112,11 +3467,8 @@ def evaluate_pre_tool(
                 if mcp_url_err:
                     return "deny", mcp_url_err
 
-    # 5. Protected file guard (with symlink & traversal resolution)
-    for path_key in PROTECTED_PATH_KEYS:
-        val = args.get(path_key)
-        if not isinstance(val, str):
-            continue
+    # 5. Protected file guard (with list/dict traversal, symlink & realpath resolution)
+    for val in _iter_tool_path_values(args):
         if _INVISIBLE_UNICODE_RX.search(val):
             return (
                 "deny",
