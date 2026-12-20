@@ -35,8 +35,8 @@ jobs:
       - name: Installer doctor check
         run: python install.py --target . --doctor
 
-      - name: 0-VRAM vision bridge CLI check
-        run: python scripts/vlm_vision_bridge.py --help
+      - name: Anti-hallucination self-check (rk_ground.py)
+        run: python .agents/skills/reliability-kernel/scripts/rk_ground.py --check-code --brief
 
       - name: Strict LF line-ending check
         run: python -c "import pathlib, subprocess; crlf=bytes([13,10]); exts={'.py','.md','.json','.jsonl','.yml','.yaml','.toml','.ini','.sh','.gitattributes','.gitignore'}; bad=[f for f in subprocess.check_output(['git','ls-files'],text=True).splitlines() if (pathlib.Path(f).suffix.lower() in exts or pathlib.Path(f).name in exts) and crlf in pathlib.Path(f).read_bytes()]; assert not bad, bad"
@@ -48,16 +48,16 @@ jobs:
         run: python -m pytest -q tests
 
       - name: Strict static type check (mypy --strict)
-        run: python -m mypy --strict .agents/skills/reliability-kernel/scripts install.py scripts/install_global_antigravity.py scripts/vlm_vision_bridge.py
+        run: python -m mypy --strict .agents/skills/reliability-kernel/scripts install.py scripts/install_global_antigravity.py
 
       - name: Lint check (ruff)
-        run: ruff check .agents/skills/reliability-kernel/scripts tests install.py scripts/install_global_antigravity.py scripts/vlm_vision_bridge.py
+        run: ruff check .agents/skills/reliability-kernel/scripts tests install.py scripts/install_global_antigravity.py
 
       - name: Extended lint & bugbear check (ruff F,I,B,UP,E4,E7,E9)
-        run: ruff check --select F,I,B,UP,E4,E7,E9 .agents/skills/reliability-kernel/scripts/rk_judge.py install.py scripts/install_global_antigravity.py scripts/vlm_vision_bridge.py tests
+        run: ruff check --select F,I,B,UP,E4,E7,E9 .agents/skills/reliability-kernel/scripts install.py scripts/install_global_antigravity.py tests
 
-      - name: Writing oracle check (README.md & CHANGELOG.md)
-        run: python .agents/skills/reliability-kernel/scripts/rk_verify.py --domain writing --target README.md --brief && python .agents/skills/reliability-kernel/scripts/rk_verify.py --domain writing --target CHANGELOG.md --brief
+      - name: Code oracle check (rk_verify.py --domain code --brief)
+        run: python .agents/skills/reliability-kernel/scripts/rk_verify.py --domain code --brief --no-receipt
 
       - name: Self-judgment parity check (rk_judge.py --strict-10)
         run: python .agents/skills/reliability-kernel/scripts/rk_judge.py --workspace . --strict-10 --brief --no-receipt

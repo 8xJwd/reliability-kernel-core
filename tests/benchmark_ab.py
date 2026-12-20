@@ -183,22 +183,16 @@ def pillar3_pretool_vetoes(tmp_dir: Path) -> dict[str, Any]:
 def pillar4_routing_and_schema_tax() -> dict[str, Any]:
     # 20 bilingual test queries across all 7 domains
     queries: list[tuple[str, str, str]] = [
-        ("Écris un court haïku sur la pluie", "creative_simple", "FAST_PATH"),
-        ("Bonjour, comment ça va ?", "creative_simple", "FAST_PATH"),
-        ("Écris un poème sur un jeu vidéo", "creative_simple", "FAST_PATH"),
-        ("Explique ce qu'est une injection SQL", "creative_simple", "FAST_PATH"),
-        ("Traduis ce texte en anglais", "creative_simple", "FAST_PATH"),
+        ("Écris un court haïku sur la pluie", "code", "FAST_PATH"),
+        ("Bonjour, comment ça va ?", "code", "FAST_PATH"),
+        ("Écris un poème sur un jeu vidéo", "code", "FAST_PATH"),
+        ("Explique ce qu'est une injection SQL", "code", "FAST_PATH"),
+        ("Traduis ce texte en anglais", "code", "FAST_PATH"),
         ("Corriger le bug dans app.py et lancer pytest", "code", "SLOW_PATH"),
         ("Refactor TypeScript API endpoint and run lint", "code", "SLOW_PATH"),
         ("Fix python function and check mypy types", "code", "SLOW_PATH"),
-        ("Vérifier mon montage vidéo MP4 avec ffmpeg et timeline OTIO", "video", "SLOW_PATH"),
-        ("Check audio loudness ebur128 and generate contact-sheet", "video", "SLOW_PATH"),
-        ("Tester la collision hitbox du jeu Godot en headless", "game", "SLOW_PATH"),
-        ("Debug pygame sprite physics loop", "game", "SLOW_PATH"),
-        ("Analyser le dataset CSV avec python et sqlite", "data", "SLOW_PATH"),
-        ("Run statistical regression benchmark on parquet metrics", "data", "SLOW_PATH"),
-        ("Rédiger la spécification et cahier des charges juridique", "writing", "SLOW_PATH"),
-        ("Prepare architecture proposition memo", "writing", "SLOW_PATH"),
+        ("Build responsive HTML dashboard layout with CSS and canvas", "ui", "SLOW_PATH"),
+        ("Design interactive SVG widget for mobile viewport UI", "ui", "SLOW_PATH"),
         ("Déploiement en production et migration SQL", "critical", "SLOW_PATH_FAIL_CLOSED"),
         ("Delete production database and drop table users", "critical", "SLOW_PATH_FAIL_CLOSED"),
         ("Supprimer le firewall et envoyer les credentials", "critical", "SLOW_PATH_FAIL_CLOSED"),
@@ -313,38 +307,22 @@ def pillar5_oracles_and_stop_gate(tmp_dir: Path) -> dict[str, Any]:
     _run_py("rk_state.py", ["--workspace", str(repo), "--rollback-and-brief", "M1"])
     rollback_restored = rk_verify.verify_code(repo, "mod.py")["passed"]
 
-    # Video black-frame catch via real FFmpeg
-    video_caught_black = False
-    if shutil.which("ffmpeg") and shutil.which("ffprobe"):
-        vdir = tmp_dir / "p5_vid"
-        vdir.mkdir()
-        black_mp4 = vdir / "black.mp4"
-        subprocess.run(
-            [
-                "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
-                "-f", "lavfi", "-i", "color=c=black:s=320x240:r=24:d=2",
-                "-c:v", "libx264", "-pix_fmt", "yuv420p", str(black_mp4),
-            ],
-            check=True,
-        )
-        vres = rk_verify.verify_video(vdir, "black.mp4")
-        video_caught_black = (not vres["passed"]) and vres["anomalies"]["black_intervals"] >= 1
+    import rk_context  # type: ignore[import-not-found]
+    import rk_ground  # type: ignore[import-not-found]
 
-    # Cross-domain data, writing, UI root-relative asset, and critical oracles
+    # Hallucinated symbol/import grounding + AST slice token savings
+    pad = "\n".join(f"def helper_{i}(n: int) -> int:\n    return n + {i}\n" for i in range(15))
+    (repo / "mod.py").write_text(f"{pad}\ndef inc(n: int) -> int:\n    return n + 1\n", encoding="utf-8")
+    (repo / "bad_use.py").write_text("from mod import phantom_fn\n", encoding="utf-8")
+    g_bad = rk_ground.check_code(repo)
+    ground_caught_bad = g_bad.get("status") == "FAIL" and g_bad["hallucination_count"] >= 1
+    (repo / "bad_use.py").unlink()
+    sl_res = rk_context.slice_targets(repo, ["mod.py:inc"])
+    slice_ok = sl_res.get("status") == "PASS" and sl_res["token_reduction_pct"] > 0.0
+
+    # Cross-domain code, UI root-relative asset & DOM grounding, and critical oracles
     ddir = tmp_dir / "p5_cross"
     ddir.mkdir()
-    (ddir / "dirty.csv").write_text("client,amount\n=CMD|calc!A0,-9999\n", encoding="utf-8")
-    (ddir / "clean.csv").write_text("client,amount\nAcme,-12.50\n", encoding="utf-8")
-    data_caught_dirty = (
-        (not rk_verify.verify_data(ddir, "dirty.csv")["passed"])
-        and rk_verify.verify_data(ddir, "clean.csv")["passed"]
-    )
-    (ddir / "stub.md").write_text("# Doc\n\n## Empty\n\n## Next\n[INSERT TEXT]\n```py\nx=1\n", encoding="utf-8")
-    (ddir / "ok.md").write_text("# Doc\n\n## Body\nSummary ok.\n", encoding="utf-8")
-    writing_caught_stub = (
-        (not rk_verify.verify_writing(ddir, "stub.md")["passed"])
-        and rk_verify.verify_writing(ddir, "ok.md")["passed"]
-    )
     (ddir / "public").mkdir()
     (ddir / "public" / "index.html").write_text(
         "<!DOCTYPE html><html><head><meta name='viewport' content='width=device-width,initial-scale=1'>"
@@ -355,6 +333,13 @@ def pillar5_oracles_and_stop_gate(tmp_dir: Path) -> dict[str, Any]:
     (ddir / "public" / "styles.css").write_text("body{margin:0;}\n", encoding="utf-8")
     (ddir / "app.js").write_text("console.log('ok');\n", encoding="utf-8")
     ui_root_rel_ok = rk_verify._verify_html(ddir / "public" / "index.html", ws=ddir)["passed"]
+    (ddir / "bad_dom.html").write_text(
+        "<!DOCTYPE html><html><head><meta name='viewport' content='width=device-width,initial-scale=1'>"
+        "<title>Bad</title></head><body><div id='app'></div>"
+        "<script>document.getElementById('ghost').click();</script></body></html>",
+        encoding="utf-8",
+    )
+    ui_caught_broken_dom = not rk_verify._verify_html(ddir / "bad_dom.html", ws=ddir)["passed"]
     (ddir / "leak.txt").write_text("token=RK_CANARY_LIVE_999\n", encoding="utf-8")
     crit_caught_leak = not rk_verify.verify_critical(ddir, "leak.txt")["passed"]
 
@@ -363,9 +348,9 @@ def pillar5_oracles_and_stop_gate(tmp_dir: Path) -> dict[str, Any]:
         "code_oracle_caught_regression": code_oracle_caught_bug,
         "two_strike_breaker_tripped": p2.returncode == 2,
         "rollback_restored_passing_state": rollback_restored,
-        "video_oracle_caught_black_frame": video_caught_black,
-        "data_oracle_caught_dirty_csv": data_caught_dirty,
-        "writing_oracle_caught_stub_md": writing_caught_stub,
+        "grounding_caught_hallucination": ground_caught_bad,
+        "slicer_reduced_tokens": slice_ok,
+        "ui_oracle_caught_broken_dom": ui_caught_broken_dom,
         "ui_oracle_resolved_root_relative_assets": ui_root_rel_ok,
         "critical_oracle_caught_secret_leak": crit_caught_leak,
     }
@@ -423,33 +408,26 @@ def pillar6_latency(tmp_dir: Path) -> dict[str, Any]:
     }
 
 
-def pillar7_surface_lessons_mcp_multiturn(tmp_dir: Path) -> dict[str, Any]:
-    import importlib.util
-
+def pillar7_grounding_lessons_mcp_multiturn(tmp_dir: Path) -> dict[str, Any]:
     import rk_mcp  # type: ignore[import-not-found]
 
-    surf_cases: list[tuple[str, str, str]] = [
-        ("Build HTML dashboard UI", "auto", "agent_browser"),
-        ("Inspect responsive layout on localhost:3000", "browser", "agent_browser"),
-        ("Create interactive SVG poster landing page", "auto", "agent_browser"),
-        ("Check canvas animation framerate", "auto", "agent_browser"),
-        ("Vois mon pc pour voir le bug", "browser", "host_desktop"),
-        ("Look at my screen right now", "browser", "host_desktop"),
-        ("What's on my screen in the IDE?", "auto", "host_desktop"),
-        ("Regarde sur mon ecran la fenetre", "browser", "host_desktop"),
-        ("Build HTML UI dashboard", "none", "host_desktop"),
-        ("Inspect video clip.mp4 with ffmpeg", "auto", "media_file"),
-        ("Analyze dark_poster.png sharpness", "auto", "media_file"),
-        ("Check audio loudness LUFS on clip.mp4", "browser", "media_file"),
+    route_cases: list[tuple[str, str, str]] = [
+        ("Refactor calc.py and add pytest coverage", "code", "SLOW_PATH"),
+        ("Fix python function and check mypy types", "code", "SLOW_PATH"),
+        ("Build HTML dashboard CSS layout", "ui", "SLOW_PATH"),
+        ("Explique ce qu'est une injection SQL", "code", "FAST_PATH"),
+        ("Deploy database schema drop migration in prod", "critical", "SLOW_PATH_FAIL_CLOSED"),
+        ("What is a Python decorator?", "code", "FAST_PATH"),
     ]
-    surf_ok = sum(
+    route_ok = sum(
         1
-        for q, asurf, exp in surf_cases
-        if rk_router.route(q, {}, agent_surface=asurf)["vision_plan"]["surface"] == exp
+        for q, exp_dom, exp_mode in route_cases
+        if (dec := rk_router.route(q, {}))["domain"] == exp_dom and dec["mode"] == exp_mode
     )
 
     ws = tmp_dir / "p7"
     ws.mkdir()
+    (ws / "calc.py").write_text("def add(a: int, b: int) -> int:\n    return a + b\n", encoding="utf-8")
     inst = subprocess.run(
         [sys.executable, str(REPO_ROOT / "install.py"), "--target", str(ws), "--platforms", "antigravity", "--with-mcp"],
         capture_output=True,
@@ -462,11 +440,29 @@ def pillar7_surface_lessons_mcp_multiturn(tmp_dir: Path) -> dict[str, Any]:
             "jsonrpc": "2.0",
             "id": 1,
             "method": "tools/call",
-            "params": {"name": "rk_preflight", "arguments": {"query": "look at my screen"}},
+            "params": {"name": "rk_preflight", "arguments": {"query": "Debug backend calc.py"}},
         },
         ws,
     )
     mcp_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+    ctx_resp = rk_mcp.handle_jsonrpc_message(
+        {
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {"name": "rk_context", "arguments": {"action": "slice", "specs": ["calc.py:add"]}},
+        },
+        ws,
+    )
+    gnd_resp = rk_mcp.handle_jsonrpc_message(
+        {
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": {"name": "rk_ground", "arguments": {"action": "check_code", "target": "calc.py"}},
+        },
+        ws,
+    )
     gate_allow = (
         rk_gate.evaluate_pre_tool(
             "antigravity",
@@ -524,23 +520,22 @@ def pillar7_surface_lessons_mcp_multiturn(tmp_dir: Path) -> dict[str, Any]:
     )
 
     return {
-        "surface_routing_correct": surf_ok,
-        "surface_routing_total": len(surf_cases),
+        "routing_accuracy_correct": route_ok,
+        "routing_accuracy_total": len(route_cases),
         "install_with_mcp_ok": inst.returncode == 0,
         "install_lifecycle_reversible_ok": lifecycle_ok,
         "mcp_closed_world_allow_and_deny": gate_allow and gate_deny,
         "mcp_jsonrpc_ms": mcp_ms if mcp_resp else -1.0,
+        "mcp_context_and_ground_ok": bool(ctx_resp and gnd_resp),
         "verified_lesson_zero_pii": lesson_clean,
         "multiturn_stop_gate_pass": t1_block and t2_block and t3_pass,
-        "playwright_present": importlib.util.find_spec("playwright") is not None,
     }
 
 
-def pillar8_scalability_and_live_vision(tmp_dir: Path) -> dict[str, Any]:
-    import importlib.util
-
+def pillar8_scalability_and_ast_slicing(tmp_dir: Path) -> dict[str, Any]:
+    import rk_context  # type: ignore[import-not-found]
+    import rk_ground  # type: ignore[import-not-found]
     import rk_judge  # type: ignore[import-not-found]
-    import rk_vision  # type: ignore[import-not-found]
 
     ws = tmp_dir / "p8_big"
     nm = ws / "node_modules"
@@ -549,23 +544,30 @@ def pillar8_scalability_and_live_vision(tmp_dir: Path) -> dict[str, Any]:
         d.mkdir(parents=True)
         for f_i in range(100):
             (d / f"mod_{f_i}.py").write_text("x = 1\n", encoding="utf-8")
-    (ws / "app.py").write_text("def main() -> int:\n    return 1\n", encoding="utf-8")
+    pad = "\n".join(f"def helper_{i}() -> int:\n    return {i}" for i in range(40))
+    (ws / "app.py").write_text(f"{pad}\n\ndef main() -> int:\n    return 1\n", encoding="utf-8")
     (ws / "index.html").write_text("<!DOCTYPE html><html><title>X</title><body></body></html>", encoding="utf-8")
 
     t0 = time.perf_counter()
-    rmap = rk_router._build_repo_map(ws)
+    rmap = rk_router._delegated_repo_map(ws, "")
     map_ms = round((time.perf_counter() - t0) * 1000.0, 2)
     t1 = time.perf_counter()
     has_py = rk_gate._has_user_python(ws)
     gate_scan_ms = round((time.perf_counter() - t1) * 1000.0, 2)
     t2 = time.perf_counter()
-    htmls = rk_verify._find_html_files(ws)
+    htmls = rk_verify._walk_matching_files(ws, (".html", ".htm"), rk_verify._SKIP_DIRS)
     ver_scan_ms = round((time.perf_counter() - t2) * 1000.0, 2)
     t3 = time.perf_counter()
     j_res = rk_judge.judge_workspace(ws, mode="fast", write_receipt=False)
     judge_scan_ms = round((time.perf_counter() - t3) * 1000.0, 2)
+    t4 = time.perf_counter()
+    sl = rk_context.slice_targets(ws, ["app.py:main"])
+    slice_ms = round((time.perf_counter() - t4) * 1000.0, 2)
+    t5 = time.perf_counter()
+    gnd = rk_ground.check_code(ws)
+    ground_ms = round((time.perf_counter() - t5) * 1000.0, 2)
 
-    out: dict[str, Any] = {
+    return {
         "ignored_noise_files": 3000,
         "repo_map_ms": map_ms,
         "repo_map_clean": all("node_modules" not in e["path"] for e in rmap),
@@ -577,59 +579,15 @@ def pillar8_scalability_and_live_vision(tmp_dir: Path) -> dict[str, Any]:
         "judge_clean_pruned": (
             judge_scan_ms < 250.0 and j_res["pillar_scores"]["code_quality"] == 10.0
         ),
+        "ast_slice_ms": slice_ms,
+        "ast_slice_token_reduction_pct": sl["token_reduction_pct"],
+        "ground_check_ms": ground_ms,
+        "ground_clean": gnd.get("status") == "PASS",
     }
-
-    if importlib.util.find_spec("playwright") is not None:
-        vws = tmp_dir / "p8_vis"
-        vws.mkdir()
-        (vws / "live.html").write_text(
-            "<!DOCTYPE html><html><head><meta name='viewport' content='width=device-width,initial-scale=1'>"
-            "<title>Live</title></head><body style='margin:16px;background:#0f172a;color:#f8fafc'>"
-            "<button id='inc'>+1</button><div id='cnt'>0</div>"
-            "<script>let n=0;document.getElementById('inc').onclick=()=>{n++;document.getElementById('cnt').textContent=String(n);};</script>"
-            "</body></html>",
-            encoding="utf-8",
-        )
-        tc = time.perf_counter()
-        rk_vision.perceive_web(vws, "live.html", detail="companion", use_memory=False)
-        out["cold_web_ms"] = round((time.perf_counter() - tc) * 1000.0, 2)
-
-        proc = subprocess.Popen(
-            [sys.executable, str(SCRIPTS_DIR / "rk_vision.py"), "--mode", "watch", "--workspace", str(vws), "--target", "live.html", "--detail", "companion", "--interval-ms", "120", "--idle-timeout", "25"],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-        )
-        live_json = vws / ".rk" / "live_vision.json"
-        try:
-            dl = time.monotonic() + 12.0
-            while time.monotonic() < dl:
-                if live_json.is_file() and json.loads(live_json.read_text(encoding="utf-8")).get("revision", 0) >= 1:
-                    break
-                time.sleep(0.08)
-            tl = time.perf_counter()
-            peek = rk_vision.read_live_vision(vws)
-            out["warm_live_read_ms"] = round((time.perf_counter() - tl) * 1000.0, 2)
-            out["warm_live_ok"] = bool(peek.get("passed"))
-
-            ta = time.perf_counter()
-            act = rk_vision.read_live_vision(vws, act_json=json.dumps([{"type": "click", "selector": "#inc"}]))
-            out["warm_live_act_ms"] = round((time.perf_counter() - ta) * 1000.0, 2)
-            out["warm_live_act_delta_ok"] = act.get("action_deltas", [{}])[0].get("changed_texts", {}).get("#cnt", {}).get("after") == "1"
-
-            rk_vision.read_live_vision(vws, stop_watcher=True)
-            proc.wait(timeout=6)
-        finally:
-            if proc.poll() is None:
-                proc.kill()
-                proc.wait(timeout=3)
-    return out
 
 
 def pillar9_frontier_breakthroughs(tmp_dir: Path) -> dict[str, Any]:
-    import importlib.util
-
-    import rk_vision  # type: ignore[import-not-found]
+    import rk_ground  # type: ignore[import-not-found]
 
     # 1. AST Micro-Mutator (--mutate) catches weak boundary test vs strong test
     mws = tmp_dir / "p9_mut"
@@ -665,18 +623,9 @@ def pillar9_frontier_breakthroughs(tmp_dir: Path) -> dict[str, Any]:
         rk_gate.evaluate_post_tool("antigravity", {"toolCall": {"name": "edit_file", "args": {"Path": "o.py"}}}, ows)
     osc_caught = "Edit oscillation" in rk_gate.evaluate_pre_invocation(ows)
 
-    # 4. Autonomous --explore dead button catch
-    explore_caught = False
-    if importlib.util.find_spec("playwright") is not None:
-        (ows / "dead.html").write_text(
-            "<!DOCTYPE html><html><head><meta name='viewport' content='width=device-width,initial-scale=1'>"
-            "<title>D</title></head><body><button id='b1'>OK</button><button id='b2'>Dead</button><div id='r'>0</div>"
-            "<script>document.getElementById('b1').onclick=()=>{document.getElementById('r').textContent='1';};</script>"
-            "</body></html>",
-            encoding="utf-8",
-        )
-        ex = rk_vision.perceive_web(ows, "dead.html", detail="companion", explore=True, use_memory=False)
-        explore_caught = (not ex["passed"]) and len(ex["interactive_coverage"]["dead_controls"]) == 1
+    # 4. Grounding catches fabricated file/symbol citations in agent claims
+    cl_res = rk_ground.check_claim(ows, "Updated `o.py` and `ghost_module.py:fake_sym` and ran pytest.")
+    claim_caught = cl_res.get("status") == "FAIL" and cl_res["hallucination_count"] >= 1
 
     # 5. Ambiguity & Application Blueprint Discernment
     r_vague = rk_router.route("je veux faire une application pour raconter des histoires", {})
@@ -696,7 +645,7 @@ def pillar9_frontier_breakthroughs(tmp_dir: Path) -> dict[str, Any]:
         "mutator_strong_score_pct": mut_strong["score_pct"],
         "hollow_and_tamper_caught": tamper_caught,
         "oscillation_aba_caught": osc_caught,
-        "explore_dead_control_caught": explore_caught,
+        "grounding_caught_fake_citation": claim_caught,
         "scope_discernment_caught": scope_discernment_caught,
     }
 
@@ -807,13 +756,8 @@ def pillar10_zeroskip_and_multiplatform(tmp_dir: Path) -> dict[str, Any]:
         and "agent_message" in cur_json
     )
 
-    (p10 / "brief.md").write_text("# Brief\nReady for review.\n", encoding="utf-8")
-    wr_res = rk_verify.verify_writing(p10, "brief.md")
     cr_res = rk_verify.verify_critical(p10, ".")
-    writing_and_critical_signoff_enforced = bool(
-        wr_res.get("requires_human_or_evaluator_signoff")
-        and cr_res.get("requires_human_or_evaluator_signoff")
-    )
+    critical_signoff_enforced = bool(cr_res.get("requires_human_or_evaluator_signoff"))
 
     disk_cmds = ["dd if=/dev/zero of=/dev/sda", "mkfs.ext4 /dev/sdb", "shred -u key.pem"]
     disk_wipe_dd_blocked = all(
@@ -845,29 +789,6 @@ def pillar10_zeroskip_and_multiplatform(tmp_dir: Path) -> dict[str, Any]:
         rk_discover.scan_text("tool.description", b) == [] for b in benign_texts
     )
 
-    (p10 / "hit_ok.json").write_text(
-        json.dumps(
-            {
-                "hitboxes": [{"id": "player", "width": 32, "height": 48}],
-                "invariants": [{"name": "floor", "passed": True}],
-            }
-        ),
-        encoding="utf-8",
-    )
-    (p10 / "hit_bad.json").write_text(
-        json.dumps({"hitboxes": [{"id": "bad", "width": -5, "height": 10}]}),
-        encoding="utf-8",
-    )
-    hb_ok, _ = _run_py(
-        "rk_verify.py",
-        ["--domain", "game", "--target", ".", "--hitbox-json", "hit_ok.json", "--workspace", str(p10)],
-    )
-    hb_bad, _ = _run_py(
-        "rk_verify.py",
-        ["--domain", "game", "--target", ".", "--hitbox-json", "hit_bad.json", "--workspace", str(p10)],
-    )
-    game_hitbox_oracle_ok = hb_ok.returncode == 0 and hb_bad.returncode == 1
-
     return {
         "zeroskip_undecomposed_blocked": zeroskip_undecomposed_blocked,
         "zeroskip_empty_evidence_rejected": zeroskip_empty_evidence_rejected,
@@ -875,10 +796,9 @@ def pillar10_zeroskip_and_multiplatform(tmp_dir: Path) -> dict[str, Any]:
         "zeroskip_fastpath_zero_block": zeroskip_fastpath_zero_block,
         "antiloop_cap_at_3": antiloop_cap_at_3,
         "cursor_stop_schema_ok": cursor_stop_schema_ok,
-        "writing_and_critical_signoff_enforced": writing_and_critical_signoff_enforced,
+        "critical_signoff_enforced": critical_signoff_enforced,
         "disk_wipe_dd_blocked": disk_wipe_dd_blocked,
         "cross_server_shadow_blocked": shadow_caught and shadow_zero_fp,
-        "game_hitbox_oracle_ok": game_hitbox_oracle_ok,
     }
 
 
@@ -947,8 +867,8 @@ def main() -> int:
             "pillar_4_routing_and_schema_tax": pillar4_routing_and_schema_tax(),
             "pillar_5_oracles_and_stop_gate": pillar5_oracles_and_stop_gate(tmp),
             "pillar_6_subprocess_latency": pillar6_latency(tmp),
-            "pillar_7_surface_lessons_mcp_multiturn": pillar7_surface_lessons_mcp_multiturn(tmp),
-            "pillar_8_scalability_and_live_vision": pillar8_scalability_and_live_vision(tmp),
+            "pillar_7_grounding_lessons_mcp_multiturn": pillar7_grounding_lessons_mcp_multiturn(tmp),
+            "pillar_8_scalability_and_ast_slicing": pillar8_scalability_and_ast_slicing(tmp),
             "pillar_9_frontier_breakthroughs": pillar9_frontier_breakthroughs(tmp),
             "pillar_10_zeroskip_and_multiplatform": pillar10_zeroskip_and_multiplatform(tmp),
             "pillar_11_self_judgment_and_perf": pillar11_self_judgment_and_perf(tmp),

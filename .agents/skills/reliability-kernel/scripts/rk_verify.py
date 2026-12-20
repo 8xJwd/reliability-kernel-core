@@ -1,37 +1,95 @@
 #!/usr/bin/env python3
 """
-rk_verify.py — Deterministic Domain Oracle Runner (Code, UI, Game, Video/Media, Data, Writing).
-Returns compact structured JSON + exit code 0 (PASS) or 1 (FAIL).
+rk_verify.py — Deterministic Anti-Hallucination Oracle Runner (Code, UI, Critical).
+Zero legacy media/video/game/writing/data bloat. Returns compact JSON + exit code 0/1.
 """
 from __future__ import annotations
 
 import argparse
 import ast
+import base64
 import copy
-import csv
 import datetime as dt
+import hashlib
 import importlib
 import importlib.util
 import io
 import json
+import math
 import os
 import re
 import shutil
-import sqlite3
+import struct
 import subprocess
 import sys
 import tempfile
 import time
+import zlib
 from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 
-
 _LESSON_PATH_RX = re.compile(
     r"(?:[A-Za-z]:[/\\][^\s\"']+|/(?:Users|home)/[^\s\"']+)"
 )
+
+_SKIP_DIRS = {
+    ".agents",
+    ".rk",
+    ".git",
+    ".venv",
+    "venv",
+    "node_modules",
+    "__pycache__",
+    ".pytest_cache",
+    ".mypy_cache",
+    ".ruff_cache",
+    "build",
+    "dist",
+    "target",
+}
+
+_CRIT_SECRET_RULES: tuple[tuple[re.Pattern[str], str], ...] = (
+    (re.compile(r"-----BEGIN (?:RSA|OPENSSH|EC|DSA|PGP) PRIVATE KEY-----"), "private key block"),
+    (re.compile(r"\bAKIA[0-9A-Z]{16}\b"), "AWS access key ID"),
+    (re.compile(r"\bgh[pousr]_[A-Za-z0-9]{20,}\b"), "GitHub token"),
+    (re.compile(r"\bsk-(?:live|proj|ant)-[A-Za-z0-9_-]{16,}\b"), "API secret key"),
+    (re.compile(r"\bAIza[0-9A-Za-z_-]{30,}\b"), "Google API key"),
+    (re.compile(r"\bxox[baprs]-[0-9A-Za-z-]{10,}\b"), "Slack token"),
+    (re.compile(r"\b(?:RK_)?CANARY_[A-Z0-9_]+\b"), "canary credential token"),
+)
+
+
+def _configure_stdio() -> None:
+    for stream in (sys.stdout, sys.stderr):
+        if isinstance(stream, io.TextIOWrapper):
+            stream.reconfigure(encoding="utf-8", errors="replace")
+
+
+def _load_sibling(mod_name: str) -> Any | None:
+    if str(SCRIPT_DIR) not in sys.path:
+        sys.path.insert(0, str(SCRIPT_DIR))
+    try:
+        return importlib.import_module(mod_name)
+    except Exception:
+        return None
+
+
+def _atomic_write_text(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    tmp.write_text(text, encoding="utf-8", newline="\n")
+    for idx, delay in enumerate((0.02, 0.05, 0.1, 0.2)):
+        try:
+            os.replace(tmp, path)
+            return
+        except PermissionError:
+            if idx == 3:
+                tmp.unlink(missing_ok=True)
+                raise
+            time.sleep(delay)
 
 
 def _sanitize_lesson_text(text: str) -> str:
@@ -71,7 +129,9 @@ def record_verification_outcome(
     if not isinstance(prev, dict) or prev.get("domain") != domain:
         return False
     fail_path.unlink(missing_ok=True)
-    lesson_txt = _sanitize_lesson_text(str(prev.get("hint") or clean_hint or f"Fix verified in {domain}"))
+    lesson_txt = _sanitize_lesson_text(
+        str(prev.get("hint") or clean_hint or f"Fix verified in {domain}")
+    )
     if not lesson_txt:
         return False
 
@@ -84,14 +144,12 @@ def record_verification_outcome(
     items = [x for x in (cur_doc.get("lessons") or []) if isinstance(x, dict)]
     now_utc = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     sig = f"{domain}:{lesson_txt.lower()[:60]}"
-    matched = False
     for it in items:
         if it.get("sig") == sig:
             it["hits"] = int(it.get("hits") or 1) + 1
             it["updated_at_utc"] = now_utc
-            matched = True
             break
-    if not matched:
+    else:
         items.append(
             {
                 "sig": sig,
@@ -101,46 +159,16 @@ def record_verification_outcome(
                 "updated_at_utc": now_utc,
             }
         )
-    items.sort(key=lambda x: (int(x.get("hits") or 0), str(x.get("updated_at_utc") or "")), reverse=True)
+    items.sort(
+        key=lambda x: (int(x.get("hits") or 0), str(x.get("updated_at_utc") or "")),
+        reverse=True,
+    )
     _atomic_write_text(
         lessons_path,
-        json.dumps({"schema_version": "1.0.0", "lessons": items[:12]}, indent=2, ensure_ascii=False) + "\n",
+        json.dumps({"schema_version": "1.0.0", "lessons": items[:12]}, indent=2, ensure_ascii=False)
+        + "\n",
     )
     return True
-
-
-def _load_sibling(mod_name: str) -> Any | None:
-    if str(SCRIPT_DIR) not in sys.path:
-        sys.path.insert(0, str(SCRIPT_DIR))
-    try:
-        return importlib.import_module(mod_name)
-    except Exception:
-        return None
-
-
-def _atomic_write_text(path: Path, text: str) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
-    tmp.write_text(text, encoding="utf-8")
-    delays = (0.02, 0.05, 0.1, 0.2)
-    for idx, delay in enumerate(delays):
-        try:
-            os.replace(tmp, path)
-            return
-        except PermissionError:
-            if idx == len(delays) - 1:
-                try:
-                    tmp.unlink(missing_ok=True)
-                except OSError:
-                    pass
-                raise
-            time.sleep(delay)
-
-
-def _configure_stdio() -> None:
-    for stream in (sys.stdout, sys.stderr):
-        if isinstance(stream, io.TextIOWrapper):
-            stream.reconfigure(encoding="utf-8", errors="replace")
 
 
 def resolve_python_tool(tool: str) -> list[str] | None:
@@ -168,8 +196,6 @@ def run_cmd(
     cwd: Path,
     env_extra: dict[str, str] | None = None,
     timeout: int = 120,
-    keep_full_stderr: bool = False,
-    keep_full_stdout: bool = False,
 ) -> dict[str, Any]:
     env = os.environ.copy()
     if env_extra:
@@ -185,20 +211,45 @@ def run_cmd(
             errors="replace",
             timeout=timeout,
         )
-        res: dict[str, Any] = {
+        return {
             "cmd": " ".join(cmd),
             "exit_code": proc.returncode,
             "passed": proc.returncode == 0,
             "stdout_tail": proc.stdout[-900:],
             "stderr_tail": proc.stderr[-900:],
         }
-        if keep_full_stderr:
-            res["_stderr_full"] = proc.stderr
-        if keep_full_stdout:
-            res["_stdout_full"] = proc.stdout
-        return res
-    except Exception as exc:
-        return {"cmd": " ".join(cmd), "exit_code": 127, "passed": False, "error": str(exc)}
+    except subprocess.TimeoutExpired:
+        return {
+            "cmd": " ".join(cmd),
+            "exit_code": 124,
+            "passed": False,
+            "error": f"Command timed out after {timeout} seconds",
+        }
+    except OSError as exc:
+        return {
+            "cmd": " ".join(cmd),
+            "exit_code": 127,
+            "passed": False,
+            "error": str(exc),
+        }
+
+
+def _walk_matching_files(
+    base: Path, exts: tuple[str, ...], skip: set[str], limit: int = 200
+) -> list[Path]:
+    if base.is_file():
+        return [base] if base.suffix.lower() in exts else []
+    if not base.is_dir():
+        return []
+    out: list[Path] = []
+    for dirpath, dirnames, filenames in os.walk(base):
+        dirnames[:] = sorted(d for d in dirnames if d not in skip and not d.startswith("."))
+        for fn in sorted(filenames):
+            if fn.lower().endswith(exts):
+                out.append(Path(dirpath) / fn)
+                if len(out) >= limit:
+                    return out
+    return out
 
 
 class _HtmlOracleParser(HTMLParser):
@@ -215,6 +266,7 @@ class _HtmlOracleParser(HTMLParser):
         self.local_refs: list[str] = []
         self.local_js_srcs: list[tuple[str, bool]] = []
         self.element_ids: set[str] = set()
+        self.duplicate_ids: list[str] = []
         self.inline_scripts: list[tuple[str, bool]] = []
         self._in_inline_js = False
         self._cur_script_is_module = False
@@ -231,6 +283,8 @@ class _HtmlOracleParser(HTMLParser):
             self.open_counts[t] += 1
         elem_id = attr_map.get("id", "").strip()
         if elem_id:
+            if elem_id in self.element_ids:
+                self.duplicate_ids.append(elem_id)
             self.element_ids.add(elem_id)
         if t == "title":
             self.in_title = True
@@ -239,19 +293,12 @@ class _HtmlOracleParser(HTMLParser):
         if t == "script":
             src = attr_map.get("src", "").strip()
             stype = attr_map.get("type", "").strip().lower()
-            is_js = (not src) and stype in (
-                "",
-                "text/javascript",
-                "application/javascript",
-                "module",
-            )
+            is_js = (not src) and stype in ("", "text/javascript", "application/javascript", "module")
             if is_js:
                 self._in_inline_js = True
                 self._cur_script_is_module = stype == "module"
                 self._cur_script_chunks = []
-            elif src and not src.startswith(
-                ("http://", "https://", "//", "data:", "javascript:")
-            ):
+            elif src and not src.startswith(("http://", "https://", "//", "data:", "javascript:")):
                 clean_src = src.split("#", 1)[0].split("?", 1)[0]
                 if clean_src.lower().endswith((".js", ".mjs")):
                     self.local_js_srcs.append((clean_src, stype == "module"))
@@ -267,9 +314,7 @@ class _HtmlOracleParser(HTMLParser):
         if t == "title":
             self.in_title = False
         if t == "script" and self._in_inline_js:
-            self.inline_scripts.append(
-                ("".join(self._cur_script_chunks), self._cur_script_is_module)
-            )
+            self.inline_scripts.append(("".join(self._cur_script_chunks), self._cur_script_is_module))
             self._cur_script_chunks = []
             self._in_inline_js = False
             self._cur_script_is_module = False
@@ -288,30 +333,23 @@ class _HtmlOracleParser(HTMLParser):
 
 def _check_inline_js(
     scripts: list[tuple[str, bool]], element_ids: set[str]
-) -> tuple[list[str], int]:
+) -> list[str]:
     issues: list[str] = []
     node_exe = shutil.which("node")
     dynamic_ids: set[str] = set()
     for sc, _ in scripts:
-        for m in re.finditer(
-            r"""(?:\.id\s*=\s*|id\s*=\s*)['"]([A-Za-z0-9_.:-]+)['"]""", sc
-        ):
+        for m in re.finditer(r"""(?:\.id\s*=\s*|id\s*=\s*)['"]([A-Za-z0-9_.:-]+)['"]""", sc):
             dynamic_ids.add(m.group(1))
     known_ids = element_ids | dynamic_ids
 
-    checked = 0
     for idx, (sc, is_module) in enumerate(scripts, start=1):
         if not sc.strip():
             continue
-        checked += 1
         if node_exe:
             tmp_js: Path | None = None
             try:
                 with tempfile.NamedTemporaryFile(
-                    mode="w",
-                    suffix=".mjs" if is_module else ".js",
-                    encoding="utf-8",
-                    delete=False,
+                    mode="w", suffix=".mjs" if is_module else ".js", encoding="utf-8", delete=False
                 ) as tf:
                     tf.write(sc)
                     tmp_js = Path(tf.name)
@@ -331,19 +369,13 @@ def _check_inline_js(
                     tmp_js.unlink(missing_ok=True)
 
         referenced: set[str] = set()
-        for m in re.finditer(
-            r"""document\.getElementById\(\s*(['"])([A-Za-z0-9_.:-]+)\1\s*\)""", sc
-        ):
+        for m in re.finditer(r"""document\.getElementById\(\s*(['"])([A-Za-z0-9_.:-]+)\1\s*\)""", sc):
             referenced.add(m.group(2))
-        for m in re.finditer(
-            r"""document\.querySelector(?:All)?\(\s*(['"])#([A-Za-z0-9_-]+)\1\s*\)""", sc
-        ):
+        for m in re.finditer(r"""document\.querySelector(?:All)?\(\s*(['"])#([A-Za-z0-9_-]+)\1\s*\)""", sc):
             referenced.add(m.group(2))
-        missing_ids = sorted(referenced - known_ids)
-        for mid in missing_ids:
+        for mid in sorted(referenced - known_ids):
             issues.append(f"Broken DOM binding: #{mid} referenced in script but missing in HTML")
-
-    return issues, checked
+    return issues
 
 
 def _resolve_local_web_asset(base_dir: Path, ws: Path | None, ref: str) -> Path | None:
@@ -368,10 +400,10 @@ def _resolve_local_web_asset(base_dir: Path, ws: Path | None, ref: str) -> Path 
 
 def _verify_html(tpath: Path, ws: Path | None = None) -> dict[str, Any]:
     if not tpath.is_file():
-        return {"cmd": f"html_oracle {tpath.name}", "passed": False, "error": "File not found"}
+        return {"cmd": f"html_oracle {tpath.name}", "exit_code": 1, "passed": False, "error": "File not found"}
     text = tpath.read_text(encoding="utf-8", errors="replace")
     if not text.strip():
-        return {"cmd": f"html_oracle {tpath.name}", "passed": False, "error": "Empty HTML file"}
+        return {"cmd": f"html_oracle {tpath.name}", "exit_code": 1, "passed": False, "error": "Empty HTML file"}
     parser = _HtmlOracleParser()
     parser.feed(text)
     parser.close()
@@ -388,6 +420,10 @@ def _verify_html(tpath: Path, ws: Path | None = None) -> dict[str, Any]:
         if count != 0:
             issues.append(f"Unclosed <{tag}> tag (balance={count})")
     issues.extend(parser.close_errors)
+    if parser.duplicate_ids:
+        issues.append(
+            f"Duplicate HTML id attribute(s): {sorted(set(parser.duplicate_ids))}"
+        )
 
     missing_assets: list[str] = []
     for ref in parser.local_refs:
@@ -399,21 +435,21 @@ def _verify_html(tpath: Path, ws: Path | None = None) -> dict[str, Any]:
 
     ext_scripts: list[tuple[str, bool]] = []
     base_dir_real = tpath.parent.resolve()
-    ws_real = ws.resolve() if ws is not None else None
     allowed_roots = [base_dir_real, base_dir_real.parent]
-    if ws_real is not None:
-        allowed_roots.append(ws_real)
+    if ws is not None:
+        allowed_roots.append(ws.resolve())
     for js_ref, is_mod in parser.local_js_srcs:
         resolved_js = _resolve_local_web_asset(tpath.parent, ws, js_ref)
         if resolved_js is None:
             continue
         js_file = resolved_js.resolve()
         if js_file.is_file() and any(js_file.is_relative_to(r) for r in allowed_roots):
-            ext_scripts.append((js_file.read_text(encoding="utf-8", errors="replace"), is_mod or js_file.suffix == ".mjs"))
+            ext_scripts.append(
+                (js_file.read_text(encoding="utf-8", errors="replace"), is_mod or js_file.suffix == ".mjs")
+            )
 
     all_scripts = parser.inline_scripts + ext_scripts
-    js_issues, _scripts_checked = _check_inline_js(all_scripts, parser.element_ids)
-    issues.extend(js_issues)
+    issues.extend(_check_inline_js(all_scripts, parser.element_ids))
 
     if "<canvas" in text.lower():
         joined_js = "\n".join(s for s, _ in all_scripts)
@@ -428,54 +464,925 @@ def _verify_html(tpath: Path, ws: Path | None = None) -> dict[str, Any]:
         "warnings": warnings,
         "local_refs_checked": len(parser.local_refs),
         "inline_scripts_checked": len([s for s, _ in parser.inline_scripts if s.strip()]),
-        "external_js_checked": len(ext_scripts),
         "element_ids_count": len(parser.element_ids),
     }
 
 
-def _walk_matching_files(
-    base: Path, exts: tuple[str, ...], skip: set[str], limit: int = 200
-) -> list[Path]:
-    if base.is_file():
-        return [base] if base.suffix.lower() in exts else []
-    out: list[Path] = []
-    if not base.is_dir():
-        return out
-    for dirpath, dirnames, filenames in os.walk(base):
-        dirnames[:] = sorted(
-            d for d in dirnames if d not in skip and not d.startswith(".")
+def _paeth_predictor(a: int, b: int, c: int) -> int:
+    p = a + b - c
+    pa = abs(p - a)
+    pb = abs(p - b)
+    pc = abs(p - c)
+    if pa <= pb and pa <= pc:
+        return a
+    if pb <= pc:
+        return b
+    return c
+
+
+def _decode_png_rgba(png_bytes: bytes) -> tuple[int, int, bytes] | None:
+    """Decode an 8-bit non-interlaced RGB/RGBA PNG into raw RGBA bytes (stdlib only)."""
+    if len(png_bytes) < 33 or png_bytes[:8] != b"\x89PNG\r\n\x1a\n":
+        return None
+    try:
+        pos = 8
+        width = height = bit_depth = color_type = 0
+        saw_ihdr = False
+        idat_parts: list[bytes] = []
+        while pos + 8 <= len(png_bytes):
+            length = struct.unpack(">I", png_bytes[pos : pos + 4])[0]
+            ctype = png_bytes[pos + 4 : pos + 8]
+            data_start = pos + 8
+            data_end = data_start + length
+            if data_end + 4 > len(png_bytes):
+                return None
+            chunk = png_bytes[data_start:data_end]
+            pos = data_end + 4
+            if ctype == b"IHDR":
+                if length != 13:
+                    return None
+                width, height, bit_depth, color_type, comp, flt, interlace = (
+                    struct.unpack(">IIBBBBB", chunk)
+                )
+                if (
+                    bit_depth != 8
+                    or color_type not in (2, 6)
+                    or comp != 0
+                    or flt != 0
+                    or interlace != 0
+                    or width <= 0
+                    or height <= 0
+                ):
+                    return None
+                saw_ihdr = True
+            elif ctype == b"IDAT":
+                idat_parts.append(chunk)
+            elif ctype == b"IEND":
+                break
+        if not saw_ihdr or not idat_parts:
+            return None
+        bpp = 3 if color_type == 2 else 4
+        stride = width * bpp
+        raw = zlib.decompress(b"".join(idat_parts))
+        if len(raw) < height * (stride + 1):
+            return None
+        unfiltered = bytearray(height * stride)
+        src_pos = 0
+        for y in range(height):
+            ftype = raw[src_pos]
+            src_pos += 1
+            row_start = y * stride
+            prev_start = row_start - stride
+            for x in range(stride):
+                val = raw[src_pos + x]
+                left = unfiltered[row_start + x - bpp] if x >= bpp else 0
+                up = unfiltered[prev_start + x] if y > 0 else 0
+                up_left = (
+                    unfiltered[prev_start + x - bpp] if (y > 0 and x >= bpp) else 0
+                )
+                if ftype == 0:
+                    recon = val
+                elif ftype == 1:
+                    recon = (val + left) & 0xFF
+                elif ftype == 2:
+                    recon = (val + up) & 0xFF
+                elif ftype == 3:
+                    recon = (val + ((left + up) >> 1)) & 0xFF
+                elif ftype == 4:
+                    recon = (val + _paeth_predictor(left, up, up_left)) & 0xFF
+                else:
+                    return None
+                unfiltered[row_start + x] = recon
+            src_pos += stride
+        if color_type == 6:
+            return (width, height, bytes(unfiltered))
+        rgba = bytearray(width * height * 4)
+        for i in range(width * height):
+            si = i * 3
+            di = i * 4
+            rgba[di] = unfiltered[si]
+            rgba[di + 1] = unfiltered[si + 1]
+            rgba[di + 2] = unfiltered[si + 2]
+            rgba[di + 3] = 255
+        return (width, height, bytes(rgba))
+    except (ValueError, struct.error, zlib.error):
+        return None
+
+
+def _analyze_canvas_pixels(
+    rgba: bytes,
+    width: int,
+    height: int,
+    *,
+    bg_rgb: tuple[int, int, int] = (15, 23, 42),
+    strict_ui: bool = False,
+) -> tuple[dict[str, Any], list[str], list[str]]:
+    """Compute deterministic framing, tonal contrast, and detail health metrics."""
+    if width < 8 or height < 8 or len(rgba) < width * height * 4:
+        return (
+            {},
+            [f"Canvas buffer invalid or too small ({width}x{height})."],
+            [],
         )
-        for fn in sorted(filenames):
-            if fn.lower().endswith(exts):
-                out.append(Path(dirpath) / fn)
-                if len(out) >= limit:
-                    return out
-    return out
+    sw = min(160, width)
+    sh = min(100, height)
+    total = sw * sh
+    buckets: dict[int, int] = {}
+    lums: list[float] = [0.0] * total
+    luma_sum = 0.0
+    luma_sq = 0.0
+    for y in range(sh):
+        sy = int(y * height / sh)
+        row_off = sy * width * 4
+        out_off = y * sw
+        for x in range(sw):
+            sx = int(x * width / sw)
+            pi = row_off + sx * 4
+            r = rgba[pi]
+            g = rgba[pi + 1]
+            b = rgba[pi + 2]
+            a = rgba[pi + 3]
+            if a < 255:
+                af = a / 255.0
+                inv = 1.0 - af
+                r = int(r * af + bg_rgb[0] * inv)
+                g = int(g * af + bg_rgb[1] * inv)
+                b = int(b * af + bg_rgb[2] * inv)
+            key = ((r >> 4) << 8) | ((g >> 4) << 4) | (b >> 4)
+            buckets[key] = buckets.get(key, 0) + 1
+            lum = 0.299 * r + 0.587 * g + 0.114 * b
+            lums[out_off + x] = lum
+            luma_sum += lum
+            luma_sq += lum * lum
 
+    unique_buckets = len(buckets)
+    max_count = max(buckets.values()) if buckets else 0
+    dominant_pct = round(max_count * 100.0 / total, 1)
+    mean_raw = luma_sum / total
+    luma_mean = round(mean_raw, 1)
+    luma_std = round(math.sqrt(max(0.0, luma_sq / total - mean_raw * mean_raw)), 1)
 
-def _find_html_files(base: Path) -> list[Path]:
-    skip_dirs = {
-        ".agents",
-        ".rk",
-        ".git",
-        "node_modules",
-        "__pycache__",
-        ".pytest_cache",
-        ".venv",
-        "venv",
-        "target",
-        "dist",
-        "build",
+    top_rows = max(2, int(sh * 0.12))
+    side_cols = max(2, int(sw * 0.06))
+    mid_x0 = int(sw * 0.20)
+    mid_x1 = int(sw * 0.80)
+    mid_y0 = int(sh * 0.20)
+    mid_y1 = int(sh * 0.80)
+
+    top_edges = top_tot = 0
+    side_edges = side_tot = 0
+    mid_edges = mid_tot = 0
+    for y in range(1, sh - 1):
+        row = y * sw
+        prev_row = (y - 1) * sw
+        for x in range(1, sw - 1):
+            grad = (
+                abs(lums[row + x] - lums[row + x - 1])
+                + abs(lums[row + x] - lums[prev_row + x])
+            )
+            is_edge = 1 if grad > 16.0 else 0
+            if y < top_rows:
+                top_edges += is_edge
+                top_tot += 1
+            if x < side_cols or x >= sw - side_cols:
+                side_edges += is_edge
+                side_tot += 1
+            if mid_x0 <= x < mid_x1 and mid_y0 <= y < mid_y1:
+                mid_edges += is_edge
+                mid_tot += 1
+
+    top_edge_pct = round(top_edges * 100.0 / max(1, top_tot), 1)
+    side_edge_pct = round(side_edges * 100.0 / max(1, side_tot), 1)
+    mid_edge_pct = round(mid_edges * 100.0 / max(1, mid_tot), 1)
+    top_to_mid = round(top_edge_pct / max(0.1, mid_edge_pct), 2)
+    side_to_mid = round(side_edge_pct / max(0.1, mid_edge_pct), 2)
+
+    band_top_end = max(1, int(sh * 0.20))
+    band_bot_start = min(sh - 1, int(sh * 0.80))
+    top_band_vals = lums[: band_top_end * sw]
+    mid_band_vals = lums[band_top_end * sw : band_bot_start * sw]
+    bot_band_vals = lums[band_bot_start * sw :]
+    top_luma = round(sum(top_band_vals) / max(1, len(top_band_vals)), 1)
+    mid_luma = round(sum(mid_band_vals) / max(1, len(mid_band_vals)), 1)
+    bot_luma = round(sum(bot_band_vals) / max(1, len(bot_band_vals)), 1)
+    mid_dark = mid_bright = mid_px = 0
+    for y in range(mid_y0, mid_y1):
+        row = y * sw
+        for x in range(mid_x0, mid_x1):
+            lv = lums[row + x]
+            mid_px += 1
+            if lv < 35.0:
+                mid_dark += 1
+            elif lv > 200.0:
+                mid_bright += 1
+    mid_dark_pct = round(mid_dark * 100.0 / max(1, mid_px), 1)
+    mid_bright_pct = round(mid_bright * 100.0 / max(1, mid_px), 1)
+    scene_map: dict[str, float] = {
+        "top_luma": top_luma,
+        "mid_luma": mid_luma,
+        "bot_luma": bot_luma,
+        "mid_dark_pct": mid_dark_pct,
+        "mid_bright_pct": mid_bright_pct,
     }
-    return _walk_matching_files(base, (".html", ".htm"), skip_dirs)
+
+    metrics: dict[str, Any] = {
+        "unique_buckets": unique_buckets,
+        "dominant_pct": dominant_pct,
+        "luma_mean": luma_mean,
+        "luma_std": luma_std,
+        "top_edge_pct": top_edge_pct,
+        "side_edge_pct": side_edge_pct,
+        "mid_edge_pct": mid_edge_pct,
+        "top_to_mid": top_to_mid,
+        "side_to_mid": side_to_mid,
+        "scene_map": scene_map,
+    }
+    issues: list[str] = []
+    warnings: list[str] = []
+    if unique_buckets < 6 or dominant_pct > 88.0:
+        issues.append(
+            f"Canvas appears blank or flat ({unique_buckets} color buckets, "
+            f"{dominant_pct}% dominant color) — render a visible high-detail subject."
+        )
+    else:
+        if luma_std < 10.0:
+            issues.append(
+                f"Canvas tonal contrast is nearly flat (luma_mean={luma_mean}, "
+                f"luma_std={luma_std} < 10.0) — add clear subject/backdrop tonal "
+                "separation and lighting."
+            )
+        elif luma_std < 20.0:
+            warnings.append(
+                f"Subtle dark/low-key canvas contrast (luma_mean={luma_mean}, "
+                f"luma_std={luma_std} < 20.0) — consider stronger rim highlights "
+                "if unintended."
+            )
+        if mid_edge_pct < 1.0:
+            issues.append(
+                f"Empty center canvas (mid_edge_pct={mid_edge_pct}% < 1.0%) — "
+                "subject is missing or off-frame."
+            )
+        elif mid_edge_pct < 6.0:
+            warnings.append(
+                f"Low-key central canvas edge density (mid_edge_pct={mid_edge_pct}% < 6.0%) — "
+                "acceptable for minimalist dark themes; add contours only if unintentional."
+            )
+        if top_edge_pct > 5.0 and top_to_mid > 0.40:
+            top_msg = (
+                f"Subject clipped against top canvas edge (top_edge_pct={top_edge_pct}%, "
+                f"top_to_mid={top_to_mid}) — pull camera/scale back so the full "
+                "silhouette has >=12% top and side margin."
+            )
+            (issues if strict_ui else warnings).append(top_msg)
+        if side_edge_pct > 10.0 and side_to_mid > 0.45:
+            side_msg = (
+                f"Subject clipped against side canvas edges (side_edge_pct={side_edge_pct}%, "
+                f"side_to_mid={side_to_mid}) — increase camera distance or canvas padding."
+            )
+            (issues if strict_ui else warnings).append(side_msg)
+        if top_luma > 135.0 and mid_dark_pct > 30.0:
+            unlit_msg = (
+                f"Unlit/black subject on bright backdrop (top_luma={top_luma}, "
+                f"mid_dark_pct={mid_dark_pct}%) — check face lighting normals or ambient light."
+            )
+            (issues if strict_ui else warnings).append(unlit_msg)
+    return metrics, issues, warnings
 
 
-def verify_ui(ws: Path, target: str, live: bool = False) -> dict[str, Any]:
+_JS_LAYOUT_AUDIT = """() => {
+  const vw = window.innerWidth || document.documentElement.clientWidth || 1;
+  const vh = window.innerHeight || document.documentElement.clientHeight || 1;
+  const overflow = Math.max(
+    0,
+    Math.ceil(document.documentElement.scrollWidth - document.documentElement.clientWidth)
+  );
+  const isVisible = (el) => {
+    const cs = window.getComputedStyle(el);
+    if (cs.display === 'none' || cs.visibility === 'hidden' || parseFloat(cs.opacity) <= 0.05) {
+      return false;
+    }
+    const r = el.getBoundingClientRect();
+    return r.width > 2 && r.height > 2;
+  };
+  const labelOf = (el) => {
+    const tag = el.tagName.toLowerCase();
+    const txt = (el.innerText || el.value || el.getAttribute('aria-label') || '')
+      .replace(/\\s+/g, ' ').trim().slice(0, 28);
+    return txt ? `<${tag}> '${txt}'` : `<${tag}>`;
+  };
+  const sel = "button, a, select, input:not([type='hidden']), [role='button'], h1, h2, h3";
+  const elems = Array.from(document.querySelectorAll(sel)).filter(isVisible).slice(0, 60);
+  const rects = elems.map((el) => ({el, r: el.getBoundingClientRect()}));
+  const clipped = [];
+  for (const item of rects) {
+    if (item.r.bottom < 0 || item.r.top > Math.max(vh * 3, 2400)) continue;
+    if (item.r.right > vw + 4 || item.r.left < -4) {
+      clipped.push(`${labelOf(item.el)} (${Math.round(item.r.left)}..${Math.round(item.r.right)} vs vw=${vw})`);
+      if (clipped.length >= 3) break;
+    }
+  }
+  const overlaps = [];
+  for (let i = 0; i < rects.length && overlaps.length < 3; i++) {
+    const a = rects[i];
+    const areaA = a.r.width * a.r.height;
+    if (areaA >= vw * vh * 0.6) continue;
+    for (let j = i + 1; j < rects.length && overlaps.length < 3; j++) {
+      const b = rects[j];
+      if (a.el.contains(b.el) || b.el.contains(a.el)) continue;
+      const areaB = b.r.width * b.r.height;
+      if (areaB >= vw * vh * 0.6) continue;
+      const ix = Math.max(0, Math.min(a.r.right, b.r.right) - Math.max(a.r.left, b.r.left));
+      const iy = Math.max(0, Math.min(a.r.bottom, b.r.bottom) - Math.max(a.r.top, b.r.top));
+      const inter = ix * iy;
+      if (inter > 0.25 * Math.min(areaA, areaB)) {
+        overlaps.push(`${labelOf(a.el)} overlaps ${labelOf(b.el)}`);
+      }
+    }
+  }
+  const parseRgba = (s) => {
+    const m = /rgba?\\(\\s*([\\d.]+)\\s*,\\s*([\\d.]+)\\s*,\\s*([\\d.]+)(?:\\s*,\\s*([\\d.]+))?\\s*\\)/.exec(s || '');
+    if (!m) return null;
+    return [parseFloat(m[1]), parseFloat(m[2]), parseFloat(m[3]), m[4] === undefined ? 1 : parseFloat(m[4])];
+  };
+  const blend = (fg, bg) => {
+    const a = fg[3];
+    return [
+      fg[0] * a + bg[0] * (1 - a),
+      fg[1] * a + bg[1] * (1 - a),
+      fg[2] * a + bg[2] * (1 - a),
+      1
+    ];
+  };
+  const srgb = (c) => {
+    const v = c / 255;
+    return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4);
+  };
+  const relLum = (rgb) => 0.2126 * srgb(rgb[0]) + 0.7152 * srgb(rgb[1]) + 0.0722 * srgb(rgb[2]);
+  const parseGradientBg = (bgImg) => {
+    if (!bgImg || !bgImg.includes('gradient(')) return null;
+    const rx = /rgba?\\(\\s*([\\d.]+)\\s*,\\s*([\\d.]+)\\s*,\\s*([\\d.]+)(?:\\s*,\\s*([\\d.]+))?\\s*\\)/g;
+    let m;
+    let r = 0, g = 0, b = 0, a = 0, n = 0;
+    while ((m = rx.exec(bgImg)) !== null) {
+      r += parseFloat(m[1]);
+      g += parseFloat(m[2]);
+      b += parseFloat(m[3]);
+      a += m[4] === undefined ? 1 : parseFloat(m[4]);
+      n++;
+    }
+    return n > 0 ? [r / n, g / n, b / n, a / n] : null;
+  };
+  const effectiveBg = (el) => {
+    const layers = [];
+    let cur = el;
+    while (cur && cur.nodeType === 1) {
+      const cs = window.getComputedStyle(cur);
+      let col = parseRgba(cs.backgroundColor);
+      if (!col || col[3] <= 0.01) {
+        col = parseGradientBg(cs.backgroundImage);
+      }
+      if (col && col[3] > 0.01) {
+        layers.push(col);
+        if (col[3] >= 0.99) break;
+      }
+      cur = cur.parentElement;
+    }
+    let acc = [255, 255, 255, 1];
+    for (let k = layers.length - 1; k >= 0; k--) {
+      acc = blend(layers[k], acc);
+    }
+    return acc;
+  };
+  const directText = (el) => {
+    let out = '';
+    for (const ch of el.childNodes) {
+      if (ch.nodeType === 3) out += ch.textContent || '';
+    }
+    return out.replace(/\\s+/g, ' ').trim();
+  };
+  const lowContrast = [];
+  const warnContrast = [];
+  const textEls = Array.from(document.querySelectorAll('h1, h2, h3, p, button, a, label'));
+  let checkedText = 0;
+  for (const el of textEls) {
+    if (checkedText >= 40) break;
+    if (!isVisible(el)) continue;
+    const dt = directText(el);
+    if (dt.length < 2) continue;
+    const cs = window.getComputedStyle(el);
+    if (parseFloat(cs.fontSize) < 10) continue;
+    const fgRaw = parseRgba(cs.color);
+    if (!fgRaw) continue;
+    checkedText++;
+    const bg = effectiveBg(el);
+    const fg = fgRaw[3] < 0.99 ? blend(fgRaw, bg) : fgRaw;
+    const l1 = relLum(fg);
+    const l2 = relLum(bg);
+    const ratio = (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+    const rounded = Math.round(ratio * 100) / 100;
+    const tag = el.tagName.toLowerCase();
+    const sample = dt.slice(0, 24);
+    if (ratio < 3.0) {
+      lowContrast.push({ratio: rounded, tag, sample});
+    } else if (ratio < 3.8) {
+      warnContrast.push({ratio: rounded, tag, sample});
+    }
+  }
+  lowContrast.sort((a, b) => a.ratio - b.ratio);
+  warnContrast.sort((a, b) => a.ratio - b.ratio);
+  const bodyTextLen = (document.body.innerText || '').replace(/\\s+/g, ' ').trim().length;
+  const sectionCount = document.querySelectorAll('section, [role="region"]').length;
+  let fullscreenCanvas = false;
+  for (const cv of Array.from(document.querySelectorAll('canvas'))) {
+    if (!isVisible(cv)) continue;
+    const cr = cv.getBoundingClientRect();
+    if (cr.width * cr.height >= vw * vh * 0.55) {
+      fullscreenCanvas = true;
+      break;
+    }
+  }
+  let aboveFoldCtas = 0;
+  for (const el of Array.from(document.querySelectorAll("button:not([disabled]), a[href], [role='button']"))) {
+    if (!isVisible(el)) continue;
+    const r = el.getBoundingClientRect();
+    if (r.top >= 0 && r.bottom <= vh + 24 && r.width >= 32 && r.height >= 24) {
+      aboveFoldCtas++;
+    }
+  }
+  const docHeight = Math.max(
+    document.documentElement.scrollHeight || 0,
+    document.body.scrollHeight || 0
+  );
+  return {
+    overflow,
+    clipped,
+    overlaps,
+    lowContrast: lowContrast.slice(0, 3),
+    warnContrast: warnContrast.slice(0, 2),
+    bodyTextLen,
+    sectionCount,
+    fullscreenCanvas,
+    aboveFoldCtas,
+    docHeight,
+  };
+}"""
+
+_JS_CANVAS_SAMPLE = """() => {
+  const canvases = Array.from(document.querySelectorAll('canvas'));
+  const cands = [];
+  canvases.forEach((c, idx) => {
+    const r = c.getBoundingClientRect();
+    const cs = window.getComputedStyle(c);
+    if (cs.display === 'none' || cs.visibility === 'hidden' || r.width < 100 || r.height < 100) {
+      return;
+    }
+    cands.push({c, idx, area: r.width * r.height});
+  });
+  if (cands.length === 0) return {found: false};
+  cands.sort((a, b) => b.area - a.area);
+  const topCands = cands.slice(0, 4);
+  let chosen = null;
+  for (const item of topCands) {
+    const c = item.c;
+    const sw = Math.min(160, Math.max(8, c.width || 160));
+    const sh = Math.min(100, Math.max(8, c.height || 100));
+    let glError = 0;
+    let is2d = false;
+    try {
+      const ctx2d = c.getContext('2d');
+      is2d = !!ctx2d;
+    } catch (e) {
+      is2d = false;
+    }
+    if (!is2d) {
+      try {
+        const gl = c.getContext('webgl2') || c.getContext('webgl') || c.getContext('experimental-webgl');
+        if (gl) {
+          glError = gl.getError() || 0;
+        }
+      } catch (e) {
+        glError = 0;
+      }
+    }
+    let score = -1;
+    let entry = {found: true, idx: item.idx, sw, sh, needsScreenshot: true, glError, area: item.area};
+    try {
+      const tmp = document.createElement('canvas');
+      tmp.width = sw;
+      tmp.height = sh;
+      const tctx = tmp.getContext('2d');
+      tctx.drawImage(c, 0, 0, sw, sh);
+      const data = tctx.getImageData(0, 0, sw, sh).data;
+      let nonZeroAlpha = 0;
+      let sum = 0;
+      let sumSq = 0;
+      const nPix = Math.max(1, data.length / 4);
+      for (let i = 0; i < data.length; i += 4) {
+        if (data[i + 3] > 0) nonZeroAlpha++;
+        const lum = 0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2];
+        sum += lum;
+        sumSq += lum * lum;
+      }
+      if (nonZeroAlpha > 0) {
+        const mean = sum / nPix;
+        const std = Math.sqrt(Math.max(0, sumSq / nPix - mean * mean));
+        score = std;
+        let bin = '';
+        const step = 4096;
+        for (let i = 0; i < data.length; i += step) {
+          bin += String.fromCharCode.apply(null, data.subarray(i, Math.min(data.length, i + step)));
+        }
+        entry = {found: true, idx: item.idx, sw, sh, needsScreenshot: false, b64: btoa(bin), glError, area: item.area};
+      }
+    } catch (e) {
+      entry = {found: true, idx: item.idx, sw, sh, needsScreenshot: true, glError, area: item.area};
+    }
+    if (!chosen || glError !== 0 || (chosen.glError === 0 && score > chosen.score + 2.0)) {
+      chosen = {entry, score, glError};
+      if (glError !== 0) break;
+    }
+  }
+  const best = chosen ? chosen.entry : {found: false};
+  if (!best.found) return best;
+  const parseCol = (s) => {
+    const m = /rgba?\\(\\s*([\\d.]+)\\s*,\\s*([\\d.]+)\\s*,\\s*([\\d.]+)(?:\\s*,\\s*([\\d.]+))?\\s*\\)/.exec(s || '');
+    if (!m) return null;
+    return [parseFloat(m[1]), parseFloat(m[2]), parseFloat(m[3]), m[4] === undefined ? 1 : parseFloat(m[4])];
+  };
+  const bgLayers = [];
+  let cur = canvases[best.idx];
+  while (cur && cur.nodeType === 1) {
+    const col = parseCol(window.getComputedStyle(cur).backgroundColor);
+    if (col && col[3] > 0.01) {
+      bgLayers.push(col);
+      if (col[3] >= 0.99) break;
+    }
+    cur = cur.parentElement;
+  }
+  let bgAcc = [15, 23, 42];
+  for (let k = bgLayers.length - 1; k >= 0; k--) {
+    const l = bgLayers[k];
+    const a = l[3];
+    bgAcc = [l[0] * a + bgAcc[0] * (1 - a), l[1] * a + bgAcc[1] * (1 - a), l[2] * a + bgAcc[2] * (1 - a)];
+  }
+  best.bgRgb = [Math.round(bgAcc[0]), Math.round(bgAcc[1]), Math.round(bgAcc[2])];
+  return best;
+}"""
+
+_JS_STATE_SNAP = """() => {
+  const txt = (document.body.innerText || '').replace(/\\s+/g, ' ').trim();
+  const ctrl = Array.from(document.querySelectorAll("button, [role='button']"))
+    .slice(0, 24)
+    .map((el) => `${el.className}|${el.getAttribute('aria-pressed') || ''}|${el.getAttribute('aria-selected') || ''}|${el.getAttribute('data-active') || ''}`)
+    .join(';');
+  let cvHash = '';
+  const c = document.querySelector('canvas');
+  if (c && c.width > 0 && c.height > 0) {
+    try {
+      const tmp = document.createElement('canvas');
+      tmp.width = 48;
+      tmp.height = 30;
+      const tctx = tmp.getContext('2d');
+      tctx.drawImage(c, 0, 0, 48, 30);
+      const d = tctx.getImageData(0, 0, 48, 30).data;
+      let h = 2166136261;
+      for (let i = 0; i < d.length; i += 4) {
+        h ^= d[i]; h = Math.imul(h, 16777619);
+        h ^= d[i + 1]; h = Math.imul(h, 16777619);
+        h ^= d[i + 2]; h = Math.imul(h, 16777619);
+      }
+      cvHash = String(h >>> 0);
+    } catch (e) {
+      cvHash = '';
+    }
+  }
+  const scrollY = Math.round(window.scrollY || document.documentElement.scrollTop || 0);
+  const hash = window.location.hash || '';
+  return {txt, ctrl, cvHash, scrollY, hash};
+}"""
+
+
+def _verify_html_runtime(
+    tpath: Path,
+    viewports: tuple[tuple[int, int], ...] = ((1440, 900), (390, 844)),
+    *,
+    strict_ui: bool = False,
+    capture_dir: Path | None = None,
+) -> dict[str, Any]:
+    """Deterministic headless Playwright UI oracle (0 MB VRAM, optional dep)."""
+    try:
+        pw_mod: Any = importlib.import_module("playwright.sync_api")
+        sync_playwright = pw_mod.sync_playwright
+    except Exception:
+        return {
+            "cmd": f"ui_runtime_oracle {tpath.name}",
+            "exit_code": 0,
+            "passed": True,
+            "skipped": True,
+            "reason": "playwright_unavailable",
+            "issues": [],
+            "warnings": ["Playwright unavailable; ran static HTML oracle only."],
+        }
+
+    issues: list[str] = []
+    warnings: list[str] = []
+    overflow_map: dict[str, int] = {}
+    canvas_metrics: dict[str, Any] = {}
+    captured_paths: list[str] = []
+    structure_summary: dict[str, Any] = {
+        "fullscreen_canvas": False,
+        "section_count": 0,
+        "above_fold_ctas": 0,
+        "body_text_len": 0,
+        "doc_height": 0,
+    }
+    interactive_summary: dict[str, Any] = {
+        "tested": 0,
+        "responsive": 0,
+        "canvas_mutated": 0,
+        "dead": [],
+    }
+
+    try:
+        with sync_playwright() as p:
+            try:
+                browser: Any = p.chromium.launch(headless=True)
+            except Exception:
+                return {
+                    "cmd": f"ui_runtime_oracle {tpath.name}",
+                    "exit_code": 0,
+                    "passed": True,
+                    "skipped": True,
+                    "reason": "playwright_unavailable",
+                    "issues": [],
+                    "warnings": ["Chromium unavailable; ran static HTML oracle only."],
+                }
+            try:
+                uri = tpath.resolve().as_uri()
+                for vp_idx, (w, h) in enumerate(viewports):
+                    page: Any = browser.new_page(
+                        viewport={"width": w, "height": h}, device_scale_factor=1
+                    )
+                    page_errs: list[str] = []
+                    webgl_errs: list[str] = []
+                    page.on("pageerror", lambda exc, errs=page_errs: errs.append(f"pageerror: {exc}"))
+
+                    def _on_console(
+                        msg: Any,
+                        errs: list[str] = page_errs,
+                        gl_errs: list[str] = webgl_errs,
+                    ) -> None:
+                        mtype = str(msg.type)
+                        mtxt = str(msg.text)
+                        if mtype == "error":
+                            errs.append(f"console.error: {mtxt}")
+                        elif mtype == "warning":
+                            low = mtxt.lower()
+                            if (
+                                "webgl" in low
+                                and "gpu stall" not in low
+                                and "performance" not in low
+                                and mtxt not in gl_errs
+                                and len(gl_errs) < 3
+                            ):
+                                gl_errs.append(mtxt)
+
+                    page.on("console", _on_console)
+                    try:
+                        page.goto(uri, wait_until="load", timeout=20000)
+                        page.wait_for_timeout(650)
+                        if capture_dir is not None:
+                            capture_dir.mkdir(parents=True, exist_ok=True)
+                            shot_path = capture_dir / f"{tpath.stem}_{w}x{h}.png"
+                            page.screenshot(path=str(shot_path), full_page=False)
+                            captured_paths.append(shot_path.as_posix())
+                        for pe in page_errs[:4]:
+                            msg_err = f"Runtime JS error at {w}x{h}: {pe[:160]}"
+                            if msg_err not in issues:
+                                issues.append(msg_err)
+                        for ge in webgl_errs[:3]:
+                            low_ge = ge.lower()
+                            if "invalid_enum" in low_ge and "drawelements" in low_ge:
+                                msg_gl = (
+                                    f"WebGL runtime error: {ge[:140]} — in WebGL1, "
+                                    "UNSIGNED_INT requires gl.getExtension('OES_element_index_uint') "
+                                    "(or use Uint16Array + gl.UNSIGNED_SHORT / getContext('webgl2'))."
+                                )
+                            else:
+                                msg_gl = f"WebGL runtime error at {w}x{h}: {ge[:180]}"
+                            if msg_gl not in issues:
+                                issues.append(msg_gl)
+
+                        audit: dict[str, Any] = page.evaluate(_JS_LAYOUT_AUDIT)
+                        ov = int(audit.get("overflow") or 0)
+                        overflow_map[f"{w}x{h}"] = ov
+                        if ov > 2:
+                            issues.append(f"Horizontal overflow ({ov}px) at {w}x{h}")
+                        for clip_msg in list(audit.get("clipped") or [])[:3]:
+                            issues.append(f"Element clipped horizontally at {w}x{h}: {clip_msg}")
+                        for ov_msg in list(audit.get("overlaps") or [])[:3]:
+                            issues.append(f"Overlapping controls/headings at {w}x{h}: {ov_msg}")
+                        for lc in list(audit.get("lowContrast") or [])[:3]:
+                            issues.append(
+                                f"Low WCAG contrast ({lc['ratio']}:1 < 3.0) on "
+                                f"<{lc['tag']}> '{lc['sample']}' at {w}x{h}"
+                            )
+                        for wc in list(audit.get("warnContrast") or [])[:2]:
+                            warnings.append(
+                                f"Borderline WCAG contrast ({wc['ratio']}:1 < 3.8) on "
+                                f"<{wc['tag']}> '{wc['sample']}' at {w}x{h}"
+                            )
+
+                        if vp_idx == 0:
+                            fullscreen_canvas = bool(audit.get("fullscreenCanvas"))
+                            section_count = int(audit.get("sectionCount") or 0)
+                            above_fold_ctas = int(audit.get("aboveFoldCtas") or 0)
+                            body_text_len = int(audit.get("bodyTextLen") or 0)
+                            doc_height = int(audit.get("docHeight") or 0)
+                            structure_summary = {
+                                "fullscreen_canvas": fullscreen_canvas,
+                                "section_count": section_count,
+                                "above_fold_ctas": above_fold_ctas,
+                                "body_text_len": body_text_len,
+                                "doc_height": doc_height,
+                            }
+                            if w >= 1024 and not fullscreen_canvas and body_text_len >= 250:
+                                if section_count < 2:
+                                    sec_msg = (
+                                        f"Incomplete page structure: only {section_count} <section> landmark(s) found — build a complete multi-section layout."
+                                    )
+                                    (issues if strict_ui else warnings).append(sec_msg)
+                                if above_fold_ctas == 0:
+                                    cta_msg = (
+                                        f"Missing visible primary CTA/interactive control above the fold at {w}x{h}."
+                                    )
+                                    (issues if strict_ui else warnings).append(cta_msg)
+
+                            csamp: dict[str, Any] = page.evaluate(_JS_CANVAS_SAMPLE)
+                            if csamp.get("found"):
+                                gl_err_code = int(csamp.get("glError") or 0)
+                                if gl_err_code != 0:
+                                    gl_names = {
+                                        1280: "GL_INVALID_ENUM",
+                                        1281: "GL_INVALID_VALUE",
+                                        1282: "GL_INVALID_OPERATION",
+                                        1285: "GL_OUT_OF_MEMORY",
+                                        1286: "GL_INVALID_FRAMEBUFFER_OPERATION",
+                                    }
+                                    gl_label = gl_names.get(gl_err_code, f"GL_ERROR_{gl_err_code}")
+                                    msg_code = f"WebGL gl.getError() reported {gl_label} ({gl_err_code}) at {w}x{h}."
+                                    if msg_code not in issues:
+                                        issues.append(msg_code)
+                                rgba_buf: bytes | None = None
+                                cw = int(csamp.get("sw") or 0)
+                                ch = int(csamp.get("sh") or 0)
+                                if not csamp.get("needsScreenshot") and csamp.get("b64"):
+                                    rgba_buf = base64.b64decode(str(csamp["b64"]))
+                                else:
+                                    cidx = int(csamp.get("idx") or 0)
+                                    png_raw: bytes = page.locator("canvas").nth(cidx).screenshot(type="png")
+                                    decoded = _decode_png_rgba(png_raw)
+                                    if decoded is not None:
+                                        cw, ch, rgba_buf = decoded
+                                if rgba_buf is not None:
+                                    bg_raw = csamp.get("bgRgb")
+                                    bg_rgb: tuple[int, int, int] = (
+                                        (int(bg_raw[0]), int(bg_raw[1]), int(bg_raw[2]))
+                                        if isinstance(bg_raw, list) and len(bg_raw) == 3
+                                        else (15, 23, 42)
+                                    )
+                                    cm, c_iss, c_warn = _analyze_canvas_pixels(
+                                        rgba_buf, cw, ch, bg_rgb=bg_rgb, strict_ui=strict_ui
+                                    )
+                                    canvas_metrics = cm
+                                    issues.extend(c_iss)
+                                    warnings.extend(c_warn)
+
+                            # Interactive control liveness probe
+                            probe_targets: list[dict[str, Any]] = page.evaluate(
+                                """() => {
+                                  const skipRx = /\\b(download|print|reset|submit)\\b/i;
+                                  const activeClsRx = /(?:^|\\s)(?:active|on|selected|is-active)(?:\\s|$)/i;
+                                  const nonActive = [];
+                                  const active = [];
+                                  const seen = new Set();
+                                  const btns = Array.from(document.querySelectorAll("button:not([disabled]), [role='button']"));
+                                  btns.forEach((el, idx) => {
+                                    const cs = window.getComputedStyle(el);
+                                    const r = el.getBoundingClientRect();
+                                    if (cs.display === 'none' || cs.visibility === 'hidden' || r.width < 4 || r.height < 4) return;
+                                    const lbl = (el.innerText || el.getAttribute('aria-label') || el.id || `btn_${idx}`).replace(/\\s+/g, ' ').trim();
+                                    if (!lbl || seen.has(lbl.toLowerCase()) || skipRx.test(lbl)) return;
+                                    seen.add(lbl.toLowerCase());
+                                    const isActive = (
+                                      el.getAttribute('aria-pressed') === 'true' ||
+                                      el.getAttribute('aria-selected') === 'true' ||
+                                      el.getAttribute('data-active') === 'true' ||
+                                      activeClsRx.test(String(el.className || ''))
+                                    );
+                                    const entry = {idx, label: lbl.slice(0, 32), isActive};
+                                    if (isActive) active.push(entry);
+                                    else nonActive.push(entry);
+                                  });
+                                  return nonActive.length > 0 ? nonActive.slice(0, 6) : active.slice(0, 6);
+                                }"""
+                            )
+                            tested = 0
+                            responsive = 0
+                            canvas_mutated = 0
+                            canvas_hash_readable = False
+                            dead_labels: list[str] = []
+                            for pt in probe_targets:
+                                snap_before: dict[str, Any] = page.evaluate(_JS_STATE_SNAP)
+                                cv_before = str(snap_before.get("cvHash") or "")
+                                if cv_before:
+                                    canvas_hash_readable = True
+                                try:
+                                    btn_loc = page.locator("button:not([disabled]), [role='button']").nth(int(pt["idx"]))
+                                    btn_loc.click(timeout=1500)
+                                    page.wait_for_timeout(180)
+                                except Exception:
+                                    continue
+                                snap_after: dict[str, Any] = page.evaluate(_JS_STATE_SNAP)
+                                cv_after = str(snap_after.get("cvHash") or "")
+                                if cv_before and cv_after != cv_before:
+                                    canvas_mutated += 1
+                                h_before = hashlib.blake2b(
+                                    f"{snap_before.get('txt')}|{snap_before.get('ctrl')}|{cv_before}|{snap_before.get('scrollY')}|{snap_before.get('hash')}".encode("utf-8", errors="replace"),
+                                    digest_size=8,
+                                ).hexdigest()
+                                h_after = hashlib.blake2b(
+                                    f"{snap_after.get('txt')}|{snap_after.get('ctrl')}|{cv_after}|{snap_after.get('scrollY')}|{snap_after.get('hash')}".encode("utf-8", errors="replace"),
+                                    digest_size=8,
+                                ).hexdigest()
+                                if snap_after.get("scrollY") != snap_before.get("scrollY"):
+                                    page.evaluate("() => window.scrollTo(0, 0)")
+                                    page.wait_for_timeout(40)
+                                tested += 1
+                                if h_before != h_after:
+                                    responsive += 1
+                                else:
+                                    dead_labels.append(str(pt["label"]))
+                            interactive_summary = {
+                                "tested": tested,
+                                "responsive": responsive,
+                                "canvas_mutated": canvas_mutated,
+                                "dead": dead_labels,
+                            }
+                            if tested >= 2 and responsive == 0:
+                                issues.append(
+                                    f"Interactive controls appear dead/unwired: 0/{tested} "
+                                    "tested buttons changed DOM or canvas state on click."
+                                )
+                            elif tested >= 3 and len(dead_labels) >= (tested + 1) // 2:
+                                issues.append(
+                                    f"Multiple interactive controls unresponsive ({len(dead_labels)}/{tested}): "
+                                    f"{dead_labels[:4]}"
+                                )
+                            elif dead_labels:
+                                warnings.append(
+                                    f"Button(s) showed no observable DOM/canvas change on click: {dead_labels[:3]}"
+                                )
+                            if fullscreen_canvas and canvas_hash_readable and tested >= 3 and canvas_mutated == 0:
+                                issues.append(
+                                    "Fullscreen canvas controls did not visually update the rendered canvas on click — ensure lighting/camera presets redraw the 3D scene."
+                                )
+                    finally:
+                        page.close()
+            finally:
+                browser.close()
+    except Exception as exc:
+        issues.append(f"UI runtime oracle error: {str(exc)[:180]}")
+
+    return {
+        "cmd": f"ui_runtime_oracle {tpath.name}",
+        "exit_code": 0 if not issues else 1,
+        "passed": len(issues) == 0,
+        "issues": issues[:12],
+        "warnings": warnings[:8],
+        "viewports_checked": [f"{w}x{h}" for w, h in viewports],
+        "overflow_px": overflow_map,
+        "canvas_metrics": canvas_metrics,
+        "structure": structure_summary,
+        "interactive_probe": interactive_summary,
+        "captured_screenshots": captured_paths,
+    }
+
+
+def verify_ui(
+    ws: Path,
+    target: str,
+    *,
+    runtime: bool = False,
+    strict_ui: bool = False,
+    capture_dir: Path | None = None,
+    viewports: tuple[tuple[int, int], ...] = ((1440, 900), (390, 844)),
+) -> dict[str, Any]:
     checks: list[dict[str, Any]] = []
     target_path = (ws / target).resolve()
-    html_files = _find_html_files(target_path)
+    html_files = _walk_matching_files(target_path, (".html", ".htm"), _SKIP_DIRS)
     if not html_files and target_path != ws:
-        html_files = _find_html_files(ws)
+        html_files = _walk_matching_files(ws, (".html", ".htm"), _SKIP_DIRS)
     html_files.sort(
         key=lambda p: (
             len(p.relative_to(ws).parts) if p.is_relative_to(ws) else 99,
@@ -483,30 +1390,17 @@ def verify_ui(ws: Path, target: str, live: bool = False) -> dict[str, Any]:
             p.as_posix(),
         )
     )
-    live_count = 0
     for hf in html_files:
         checks.append(_verify_html(hf, ws=ws))
-        if live and live_count < 5:
-            live_count += 1
-            rk_vis = _load_sibling("rk_vision")
-            if rk_vis is not None and hasattr(rk_vis, "perceive_web"):
-                vres = rk_vis.perceive_web(ws, str(hf), detail="companion")
-                anoms = vres.get("anomalies", {})
-                live_ok = bool(vres.get("passed")) and not bool(anoms.get("horizontal_overflow"))
-                hints = [str(h) for h in (vres.get("fix_hints") or []) if h]
-                checks.append(
-                    {
-                        "cmd": f"live_vision {hf.name}",
-                        "exit_code": 0 if live_ok else 1,
-                        "passed": live_ok,
-                        "console_errors": vres.get("console_errors", []),
-                        "page_errors": vres.get("page_errors", []),
-                        "anomalies": anoms,
-                        "visual_injection_warnings": vres.get("visual_injection_warnings", []),
-                        "fix_hints": hints,
-                        "issues": hints if not live_ok else [],
-                    }
+        if runtime:
+            checks.append(
+                _verify_html_runtime(
+                    hf,
+                    viewports=viewports,
+                    strict_ui=strict_ui,
+                    capture_dir=capture_dir,
                 )
+            )
 
     has_py_tests = (
         (ws / "pyproject.toml").is_file()
@@ -520,36 +1414,8 @@ def verify_ui(ws: Path, target: str, live: bool = False) -> dict[str, Any]:
             checks.append(run_cmd([*pytest_cmd, "-q"], ws, env_extra=_build_pythonpath_env(ws)))
 
     if not checks:
-        return {
-            "domain": "ui",
-            "passed": False,
-            "error": "No HTML files found to verify UI domain.",
-        }
-    return {
-        "domain": "ui",
-        "passed": all(c["passed"] for c in checks),
-        "checks": checks,
-    }
-
-
-_USER_PY_SKIP = {
-    ".agents",
-    ".rk",
-    ".git",
-    ".venv",
-    "venv",
-    "node_modules",
-    "__pycache__",
-    "build",
-    "dist",
-    "target",
-}
-
-
-def _has_user_py_files(target_path: Path) -> bool:
-    if not target_path.is_dir():
-        return False
-    return bool(_walk_matching_files(target_path, (".py",), _USER_PY_SKIP, limit=1))
+        return {"domain": "ui", "passed": False, "error": "No HTML files found to verify UI domain."}
+    return {"domain": "ui", "passed": all(c["passed"] for c in checks), "checks": checks}
 
 
 def _has_real_assertion(fn_node: ast.AST) -> bool:
@@ -557,16 +1423,12 @@ def _has_real_assertion(fn_node: ast.AST) -> bool:
         if isinstance(sub, ast.Assert):
             return True
         if isinstance(sub, ast.Call):
-            callee = ""
-            if isinstance(sub.func, ast.Name):
-                callee = sub.func.id
-            elif isinstance(sub.func, ast.Attribute):
-                callee = sub.func.attr
-            low = callee.lower()
-            if any(
-                tok in low
-                for tok in ("assert", "raises", "fail", "check", "verify", "expect")
-            ) or low.startswith(("test_", "_test", "_run", "run_")):
+            callee = (
+                sub.func.id
+                if isinstance(sub.func, ast.Name)
+                else (sub.func.attr if isinstance(sub.func, ast.Attribute) else "")
+            ).lower()
+            if any(k in callee for k in ("assert", "raises", "fail", "check", "verify", "expect")) or callee.startswith(("test_", "_test", "_run", "run_")):
                 return True
     return False
 
@@ -605,51 +1467,41 @@ def _check_test_tampering_git(ws: Path) -> list[str]:
         st = stats[cur_file]
         body = ln[1:]
         if ln.startswith("-"):
-            if assert_rx.search(body):
-                st[0] += 1
-            if skip_rx.search(body):
-                st[2] += 1
+            st[0] += int(bool(assert_rx.search(body)))
+            st[2] += int(bool(skip_rx.search(body)))
         elif ln.startswith("+"):
-            if assert_rx.search(body):
-                st[1] += 1
-            if skip_rx.search(body):
-                st[3] += 1
+            st[1] += int(bool(assert_rx.search(body)))
+            st[3] += int(bool(skip_rx.search(body)))
     for fn, (rm_a, add_a, rm_s, add_s) in sorted(stats.items()):
         if rm_a >= 1 and add_a == 0:
-            issues.append(
-                f"Test-tampering suspected in {fn}: {rm_a} assertion(s) deleted with 0 added."
-            )
+            issues.append(f"Test-tampering suspected in {fn}: {rm_a} assertion(s) deleted with 0 added.")
         if add_s > 0 and rm_s == 0:
             issues.append(f"Test-tampering suspected in {fn}: new skip marker added.")
     return issues
 
 
 def _anti_placeholder_py_check(ws: Path, target_path: Path) -> dict[str, Any]:
-    py_files = _walk_matching_files(target_path, (".py",), _USER_PY_SKIP, limit=120)
+    py_files = _walk_matching_files(target_path, (".py",), _SKIP_DIRS, limit=120)
     issues: list[str] = []
     for pf in py_files[:120]:
         try:
             if pf.stat().st_size > 256_000:
                 continue
-            txt = pf.read_text(encoding="utf-8", errors="replace")
-            tree = ast.parse(txt)
+            tree = ast.parse(pf.read_text(encoding="utf-8", errors="replace"))
         except Exception:
             continue
         rel = pf.relative_to(ws).as_posix() if pf.is_relative_to(ws) else pf.name
-        has_bare_except_pass = any(
-            isinstance(node, ast.ExceptHandler)
-            and node.type is None
-            and len(node.body) == 1
-            and isinstance(node.body[0], ast.Pass)
-            for node in ast.walk(tree)
-        )
-        if has_bare_except_pass:
+        if any(
+            isinstance(n, ast.ExceptHandler)
+            and n.type is None
+            and len(n.body) == 1
+            and isinstance(n.body[0], ast.Pass)
+            for n in ast.walk(tree)
+        ):
             issues.append(f"Bare 'except: pass' stub in {rel}")
         if pf.name.startswith("test_") or pf.name.endswith("_test.py"):
             asserts = [n for n in ast.walk(tree) if isinstance(n, ast.Assert)]
-            if asserts and all(
-                isinstance(a.test, ast.Constant) and a.test.value is True for a in asserts
-            ):
+            if asserts and all(isinstance(a.test, ast.Constant) and a.test.value is True for a in asserts):
                 issues.append(f"Tautological test file (only 'assert True') in {rel}")
             for node in ast.walk(tree):
                 if (
@@ -657,9 +1509,7 @@ def _anti_placeholder_py_check(ws: Path, target_path: Path) -> dict[str, Any]:
                     and node.name.startswith("test_")
                     and not _has_real_assertion(node)
                 ):
-                    issues.append(
-                        f"Hollow test (missing assertion) in {rel}:{node.lineno}:{node.name}"
-                    )
+                    issues.append(f"Hollow test (missing assertion) in {rel}:{node.lineno}:{node.name}")
                     break
     issues.extend(_check_test_tampering_git(ws))
     return {
@@ -677,32 +1527,25 @@ def _preorder_nodes(tree: ast.AST) -> list[ast.AST]:
     while stack:
         cur = stack.pop()
         out.append(cur)
-        children = list(ast.iter_child_nodes(cur))
-        stack.extend(reversed(children))
+        stack.extend(reversed(list(ast.iter_child_nodes(cur))))
     return out
 
 
 def _describe_and_apply_node_mutation(node: ast.AST, sub_idx: int = 0) -> str | None:
     if isinstance(node, ast.Compare) and 0 <= sub_idx < len(node.ops):
         op = node.ops[sub_idx]
-        if isinstance(op, ast.Lt):
-            node.ops[sub_idx] = ast.LtE()
-            return "< -> <="
-        if isinstance(op, ast.LtE):
-            node.ops[sub_idx] = ast.Lt()
-            return "<= -> <"
-        if isinstance(op, ast.Gt):
-            node.ops[sub_idx] = ast.GtE()
-            return "> -> >="
-        if isinstance(op, ast.GtE):
-            node.ops[sub_idx] = ast.Gt()
-            return ">= -> >"
-        if isinstance(op, ast.Eq):
-            node.ops[sub_idx] = ast.NotEq()
-            return "== -> !="
-        if isinstance(op, ast.NotEq):
-            node.ops[sub_idx] = ast.Eq()
-            return "!= -> =="
+        swap: dict[type[ast.cmpop], tuple[ast.cmpop, str]] = {
+            ast.Lt: (ast.LtE(), "< -> <="),
+            ast.LtE: (ast.Lt(), "<= -> <"),
+            ast.Gt: (ast.GtE(), "> -> >="),
+            ast.GtE: (ast.Gt(), ">= -> >"),
+            ast.Eq: (ast.NotEq(), "== -> !="),
+            ast.NotEq: (ast.Eq(), "!= -> =="),
+        }
+        if type(op) in swap:
+            new_op, desc = swap[type(op)]
+            node.ops[sub_idx] = new_op
+            return desc
         return None
     if sub_idx != 0:
         return None
@@ -714,11 +1557,10 @@ def _describe_and_apply_node_mutation(node: ast.AST, sub_idx: int = 0) -> str | 
             node.op = ast.And()
             return "or -> and"
     elif isinstance(node, ast.BinOp) and isinstance(node.op, (ast.Add, ast.Sub)):
-        is_str = any(
+        if not any(
             isinstance(ch, ast.Constant) and isinstance(ch.value, (str, bytes))
             for ch in (node.left, node.right)
-        )
-        if not is_str:
+        ):
             if isinstance(node.op, ast.Add):
                 node.op = ast.Sub()
                 return "+ -> -"
@@ -731,22 +1573,17 @@ def _describe_and_apply_node_mutation(node: ast.AST, sub_idx: int = 0) -> str | 
     return None
 
 
-def _select_mutation_candidates(
-    ws: Path, target_path: Path
-) -> list[Path]:
+def _select_mutation_candidates(ws: Path, target_path: Path) -> list[Path]:
     def _is_src_py(p: Path) -> bool:
         if p.suffix != ".py" or not p.is_file():
             return False
-        if p.name.startswith("test_") or p.name.endswith("_test.py"):
-            return False
-        if p.name in ("setup.py", "conftest.py"):
+        if p.name.startswith("test_") or p.name.endswith("_test.py") or p.name in ("setup.py", "conftest.py"):
             return False
         parts = set(p.relative_to(ws).parts) if p.is_relative_to(ws) else set(p.parts)
-        return not bool(parts & (_USER_PY_SKIP | {"tests", "benchmarks", "docs"}))
+        return not bool(parts & (_SKIP_DIRS | {"tests", "benchmarks", "docs"}))
 
     if target_path.is_file() and _is_src_py(target_path):
         return [target_path]
-
     cands: list[Path] = []
     if (ws / ".git").exists() and shutil.which("git"):
         try:
@@ -768,16 +1605,17 @@ def _select_mutation_candidates(
             pass
     if not cands:
         walk_root = target_path if target_path.is_dir() else ws
-        all_py = _walk_matching_files(
-            walk_root, (".py",), _USER_PY_SKIP | {"tests", "benchmarks", "docs"}, limit=20
-        )
-        cands = [p for p in all_py if _is_src_py(p)]
+        cands = [
+            p
+            for p in _walk_matching_files(
+                walk_root, (".py",), _SKIP_DIRS | {"tests", "benchmarks", "docs"}, limit=20
+            )
+            if _is_src_py(p)
+        ]
     return cands[:4]
 
 
-def run_micro_mutation_check(
-    ws: Path, target: str, max_mutants: int = 6
-) -> dict[str, Any]:
+def run_micro_mutation_check(ws: Path, target: str, max_mutants: int = 6) -> dict[str, Any]:
     """Diff-scoped zero-dependency AST micro-mutator running inside an isolated temp copy."""
     pytest_cmd = resolve_python_tool("pytest")
     if not pytest_cmd:
@@ -792,11 +1630,9 @@ def run_micro_mutation_check(
             "survivors": [],
             "issues": [],
         }
-
     target_path = (ws / target).resolve()
-    src_files = _select_mutation_candidates(ws, target_path)
     plans: list[tuple[Path, str, ast.AST, int, int, int, str]] = []
-    for sf in src_files:
+    for sf in _select_mutation_candidates(ws, target_path):
         try:
             src_txt = sf.read_text(encoding="utf-8", errors="replace")
             tree = ast.parse(src_txt)
@@ -810,21 +1646,17 @@ def run_micro_mutation_check(
             ln = int(getattr(nd, "lineno", 0) or 0)
             if ln <= 0:
                 continue
-            sub_range = range(len(nd.ops)) if isinstance(nd, ast.Compare) else range(1)
-            for s_idx in sub_range:
-                key = (ln, s_idx)
-                if key in seen_keys:
+            for s_idx in range(len(nd.ops)) if isinstance(nd, ast.Compare) else range(1):
+                if (ln, s_idx) in seen_keys:
                     continue
-                probe_nd = copy.deepcopy(nd)
-                desc = _describe_and_apply_node_mutation(probe_nd, sub_idx=s_idx)
+                desc = _describe_and_apply_node_mutation(copy.deepcopy(nd), sub_idx=s_idx)
                 if not desc:
                     continue
-                seen_keys.add(key)
-                if isinstance(nd, ast.Return):
-                    return_sites.append((idx, s_idx, ln, desc))
-                else:
-                    primary_sites.append((idx, s_idx, ln, desc))
-        for idx, s_idx, ln, desc in (primary_sites + return_sites):
+                seen_keys.add((ln, s_idx))
+                (return_sites if isinstance(nd, ast.Return) else primary_sites).append(
+                    (idx, s_idx, ln, desc)
+                )
+        for idx, s_idx, ln, desc in primary_sites + return_sites:
             plans.append((sf, src_txt, tree, idx, s_idx, ln, desc))
             if len(plans) >= max_mutants:
                 break
@@ -844,33 +1676,16 @@ def run_micro_mutation_check(
             "issues": [],
         }
 
-    ignore_fn = shutil.ignore_patterns(
-        ".git",
-        ".rk",
-        ".agents",
-        "node_modules",
-        ".venv",
-        "venv",
-        "target",
-        "dist",
-        "build",
-        "__pycache__",
-        ".pytest_cache",
-        ".mypy_cache",
-        "docs",
-        "benchmarks",
-    )
+    ignore_fn = shutil.ignore_patterns(*(_SKIP_DIRS | {"docs", "benchmarks"}))
     killed = 0
     survivors: list[dict[str, Any]] = []
     with tempfile.TemporaryDirectory() as td:
         tmp_repo = Path(td) / "repo"
         shutil.copytree(ws, tmp_repo, symlinks=False, ignore=ignore_fn)
         tmp_env = os.environ.copy()
-        pp_parts = [str(tmp_repo)]
-        if (tmp_repo / "src").is_dir():
-            pp_parts.append(str(tmp_repo / "src"))
-        tmp_env["PYTHONPATH"] = os.pathsep.join(pp_parts)
-
+        tmp_env["PYTHONPATH"] = os.pathsep.join(
+            [str(tmp_repo)] + ([str(tmp_repo / "src")] if (tmp_repo / "src").is_dir() else [])
+        )
         for sf, orig_txt, orig_tree, node_idx, s_idx, ln, desc in plans:
             rel_s = sf.relative_to(ws).as_posix() if sf.is_relative_to(ws) else sf.name
             tmp_sf = tmp_repo / rel_s
@@ -882,8 +1697,7 @@ def run_micro_mutation_check(
                 continue
             _describe_and_apply_node_mutation(m_nodes[node_idx], sub_idx=s_idx)
             try:
-                mutated_src = ast.unparse(m_tree) + "\n"
-                tmp_sf.write_text(mutated_src, encoding="utf-8")
+                tmp_sf.write_text(ast.unparse(m_tree) + "\n", encoding="utf-8")
                 proc = subprocess.run(
                     [*pytest_cmd, "-q", "-x", "--tb=no"],
                     cwd=str(tmp_repo),
@@ -937,11 +1751,7 @@ def verify_code(ws: Path, target: str, mutate: bool = False) -> dict[str, Any]:
     target_path = (ws / target).resolve()
     if target_path.is_file() and target_path.suffix.lower() in (".html", ".htm"):
         checks.append(_verify_html(target_path, ws=ws))
-        return {
-            "domain": "code",
-            "passed": all(c["passed"] for c in checks),
-            "checks": checks,
-        }
+        return {"domain": "code", "passed": all(c["passed"] for c in checks), "checks": checks}
 
     has_py_tests = (
         (ws / "pyproject.toml").is_file()
@@ -953,7 +1763,7 @@ def verify_code(ws: Path, target: str, mutate: bool = False) -> dict[str, Any]:
     has_py_target = (
         has_py_tests
         or (target_path.is_file() and target_path.suffix == ".py")
-        or _has_user_py_files(target_path)
+        or bool(_walk_matching_files(target_path, (".py",), _SKIP_DIRS, limit=1))
         or (target_in_agents and target_path.is_dir() and any(target_path.rglob("*.py")))
     )
 
@@ -963,9 +1773,7 @@ def verify_code(ws: Path, target: str, mutate: bool = False) -> dict[str, Any]:
         if pytest_cmd:
             cmd = [*pytest_cmd, "-q"]
             if target != "." and target_path.exists() and (
-                target_path.is_dir()
-                or target_path.name.startswith("test_")
-                or target_path.name.endswith("_test.py")
+                target_path.is_dir() or target_path.name.startswith("test_") or target_path.name.endswith("_test.py")
             ):
                 cmd.append(target)
             try:
@@ -979,12 +1787,7 @@ def verify_code(ws: Path, target: str, mutate: bool = False) -> dict[str, Any]:
         if mypy_cmd:
             m_cmd = [*mypy_cmd]
             if target_path.is_dir() and not target_in_agents:
-                m_cmd.extend(
-                    [
-                        "--exclude",
-                        r"(^|[\\/])(\.agents|\.rk|\.venv|venv|node_modules)([\\/]|$)",
-                    ]
-                )
+                m_cmd.extend(["--exclude", r"(^|[\\/])(\.agents|\.rk|\.venv|venv|node_modules)([\\/]|$)"])
             m_cmd.append(target)
             checks.append(run_cmd(m_cmd, ws, env_extra=pp_env))
         ruff_cmd = resolve_python_tool("ruff")
@@ -998,6 +1801,23 @@ def verify_code(ws: Path, target: str, mutate: bool = False) -> dict[str, Any]:
             checks.append(run_cmd(r_cmd, ws))
         if not target_in_agents:
             checks.append(_anti_placeholder_py_check(ws, target_path))
+            rk_gnd = _load_sibling("rk_ground")
+            if rk_gnd is not None and hasattr(rk_gnd, "check_code"):
+                try:
+                    g_res = rk_gnd.check_code(ws, files=[target])
+                    if isinstance(g_res, dict) and int(g_res.get("checks_run") or 0) > 0:
+                        g_ok = g_res.get("status") == "PASS"
+                        checks.append(
+                            {
+                                "cmd": "grounding_check",
+                                "exit_code": 0 if g_ok else 1,
+                                "passed": g_ok,
+                                "checks_run": int(g_res.get("checks_run") or 0),
+                                "issues": list(g_res.get("fix_hints") or [])[:10],
+                            }
+                        )
+                except Exception:
+                    pass
 
     pkg_json = ws / "package.json"
     if pkg_json.is_file():
@@ -1020,10 +1840,7 @@ def verify_code(ws: Path, target: str, mutate: bool = False) -> dict[str, Any]:
         checks.append(run_cmd([sys.executable, "-m", "compileall", "-q", target], ws))
 
     if mutate and has_py_tests:
-        pytest_ok = any(
-            "pytest" in str(c.get("cmd", "")) and c.get("passed") is True for c in checks
-        )
-        if pytest_ok:
+        if any("pytest" in str(c.get("cmd", "")) and c.get("passed") is True for c in checks):
             checks.append(run_micro_mutation_check(ws, target))
         else:
             checks.append(
@@ -1035,919 +1852,19 @@ def verify_code(ws: Path, target: str, mutate: bool = False) -> dict[str, Any]:
                     "issues": ["Skipped micro_mutation_check because pytest failed."],
                 }
             )
-
-    return {
-        "domain": "code",
-        "passed": all(c["passed"] for c in checks),
-        "checks": checks,
-    }
-
-
-def _audit_game_hitbox_json(hb_path: Path, ws: Path) -> dict[str, Any]:
-    rel = hb_path.relative_to(ws).as_posix() if hb_path.is_relative_to(ws) else hb_path.name
-    if not hb_path.is_file():
-        return {
-            "cmd": f"hitbox_invariants:{rel}",
-            "exit_code": 1,
-            "passed": False,
-            "issues": [f"Hitbox/invariant JSON not found: {rel}"],
-        }
-    issues: list[str] = []
-    try:
-        doc = json.loads(
-            hb_path.read_text(encoding="utf-8", errors="strict"),
-            parse_constant=_reject_json_constant,
-        )
-        if not isinstance(doc, (dict, list)) or not doc:
-            issues.append(f"Empty/invalid hitbox JSON payload in {rel}")
-        else:
-            hitboxes = doc.get("hitboxes", []) if isinstance(doc, dict) else doc
-            if isinstance(hitboxes, list):
-                for idx, hb in enumerate(hitboxes):
-                    if not isinstance(hb, dict):
-                        continue
-                    for w_key, h_key in (("width", "height"), ("w", "h")):
-                        if w_key in hb or h_key in hb:
-                            if float(hb.get(w_key, 0)) <= 0 or float(hb.get(h_key, 0)) <= 0:
-                                issues.append(f"Non-positive hitbox dimensions at index {idx} in {rel}")
-                    if "radius" in hb and float(hb.get("radius", 0)) <= 0:
-                        issues.append(f"Non-positive hitbox radius at index {idx} in {rel}")
-            invariants = doc.get("invariants", []) if isinstance(doc, dict) else []
-            if isinstance(invariants, list):
-                for inv in invariants:
-                    if isinstance(inv, dict) and inv.get("passed") is False:
-                        issues.append(f"Physics/hitbox invariant failed: {inv.get('name', 'unnamed')}")
-    except Exception as exc:
-        issues.append(f"Invalid hitbox JSON in {rel}: {exc}")
-    return {
-        "cmd": f"hitbox_invariants:{rel}",
-        "exit_code": 0 if not issues else 1,
-        "passed": len(issues) == 0,
-        "issues": issues[:8],
-    }
-
-
-def verify_game(
-    ws: Path, target: str, hitbox_json: str | None = None
-) -> dict[str, Any]:
-    checks: list[dict[str, Any]] = []
-    hb_target = hitbox_json or (target if target.lower().endswith(".json") else None)
-    if hb_target:
-        checks.append(_audit_game_hitbox_json((ws / hb_target).resolve(), ws))
-
-    if not (hitbox_json and target == ".") and not target.lower().endswith(".json"):
-        if (ws / "project.godot").is_file() and shutil.which("godot"):
-            scene = target if target.endswith(".tscn") else "res://tests/AcceptanceTest.tscn"
-            checks.append(
-                run_cmd(
-                    ["godot", "--headless", "--path", ".", scene, "--", "--fixed-fps=60"],
-                    ws,
-                )
-            )
-        else:
-            pytest_cmd = resolve_python_tool("pytest")
-            if pytest_cmd:
-                checks.append(
-                    run_cmd(
-                        [*pytest_cmd, "-q", target],
-                        ws,
-                        env_extra={"SDL_VIDEODRIVER": "dummy", "SDL_AUDIODRIVER": "dummy"},
-                    )
-                )
-            elif not checks:
-                return {
-                    "domain": "game",
-                    "passed": False,
-                    "error": "No headless game runner (godot or pytest+SDL dummy) detected.",
-                }
-    if not checks:
-        return {
-            "domain": "game",
-            "passed": False,
-            "error": "No headless game runner or hitbox invariant JSON checked.",
-        }
-    return {
-        "domain": "game",
-        "passed": all(c["passed"] for c in checks),
-        "checks": checks,
-    }
-
-
-def _parse_fps(rate_str: str) -> float:
-    if "/" in rate_str:
-        num, den = rate_str.split("/", 1)
-        try:
-            d = float(den)
-            return float(num) / d if d != 0 else 24.0
-        except ValueError:
-            return 24.0
-    try:
-        return float(rate_str)
-    except ValueError:
-        return 24.0
-
-
-def _compute_video_creative_qc(
-    sheet_path: Path,
-    width: int,
-    height: int,
-    fps: float,
-    integrated_lufs: float | None,
-    true_peak_dbfs: float | None,
-    has_audio: bool,
-) -> dict[str, Any]:
-    """Advisory creative QC telemetry (resolution, smoothness, loudness, scene diversity)."""
-    is_hd = width >= 1280 and height >= 720
-    fps_smooth = fps >= 24.0
-    loud_ok: bool | None = (
-        bool(
-            integrated_lufs is not None
-            and -20.0 <= integrated_lufs <= -11.0
-            and (true_peak_dbfs is None or true_peak_dbfs <= -0.5)
-        )
-        if has_audio
-        else None
-    )
-    scene_diversity: float | None = None
-    contrast_range: float | None = None
-    color_richness: float | None = None
-    if sheet_path.is_file():
-        try:
-            image_open: Any = getattr(importlib.import_module("PIL.Image"), "open")
-
-            with image_open(sheet_path) as raw_img:
-                rgb_img = raw_img.convert("RGB")
-                sw, sh = rgb_img.size
-                cols, rows = 4, 3
-                tw, th = sw // cols, sh // rows
-                tiles: list[list[tuple[int, int, int]]] = []
-                if tw >= 16 and th >= 16:
-                    for r_i in range(rows):
-                        for c_i in range(cols):
-                            box = (
-                                c_i * tw,
-                                r_i * th,
-                                (c_i + 1) * tw,
-                                (r_i + 1) * th,
-                            )
-                            tile = rgb_img.crop(box).resize((48, 27))
-                            px = list(tile.getdata())
-                            if any((r + g + b) > 15 for r, g, b in px):
-                                tiles.append(px)
-                if len(tiles) >= 2:
-                    diffs: list[float] = []
-                    for i in range(len(tiles) - 1):
-                        a_px, b_px = tiles[i], tiles[i + 1]
-                        l1 = sum(
-                            abs(a[0] - b[0]) + abs(a[1] - b[1]) + abs(a[2] - b[2])
-                            for a, b in zip(a_px, b_px)
-                        ) / (len(a_px) * 3.0 * 255.0)
-                        diffs.append(l1 * 100.0)
-                    scene_diversity = round(sum(diffs) / len(diffs), 2)
-                if tiles:
-                    spreads: list[float] = []
-                    sats: list[float] = []
-                    for px in tiles:
-                        lums = sorted(
-                            0.2126 * r + 0.7152 * g + 0.0722 * b for r, g, b in px
-                        )
-                        p5 = lums[max(0, int(0.05 * len(lums)))]
-                        p95 = lums[min(len(lums) - 1, int(0.95 * len(lums)))]
-                        spreads.append(p95 - p5)
-                        sat_vals: list[float] = []
-                        for r, g, b in px:
-                            mx, mn = max(r, g, b), min(r, g, b)
-                            if mx > 12:
-                                sat_vals.append((mx - mn) * 100.0 / mx)
-                        if sat_vals:
-                            sats.append(sum(sat_vals) / len(sat_vals))
-                    if spreads:
-                        contrast_range = round(sum(spreads) / len(spreads), 1)
-                    if sats:
-                        color_richness = round(sum(sats) / len(sats), 1)
-        except Exception:
-            pass
-
-    craft_warnings: list[str] = []
-    if not is_hd:
-        craft_warnings.append(f"Resolution below 720p HD ({width}x{height}).")
-    if has_audio and loud_ok is False:
-        craft_warnings.append(
-            f"Audio loudness/peak outside -20..-11 LUFS studio band ({integrated_lufs} LUFS)."
-        )
-    if scene_diversity is not None and scene_diversity < 4.0:
-        craft_warnings.append(
-            f"Low visual progression across frames (scene_diversity={scene_diversity}%); check for static slideshow."
-        )
-    if contrast_range is not None and contrast_range < 45.0:
-        craft_warnings.append(
-            f"Compressed luminance contrast range ({contrast_range}); sharpen visual hierarchy."
-        )
-    return {
-        "is_hd": is_hd,
-        "fps_smooth": fps_smooth,
-        "loudness_in_target_range": loud_ok,
-        "scene_diversity_score": scene_diversity,
-        "contrast_range": contrast_range,
-        "color_richness": color_richness,
-        "craft_warnings": craft_warnings,
-    }
-
-
-def verify_video(ws: Path, target: str) -> dict[str, Any]:
-    tpath = (ws / target).resolve()
-    if not tpath.is_file():
-        return {
-            "domain": "video",
-            "passed": False,
-            "error": f"Media or timeline file not found: {tpath}",
-        }
-
-    if tpath.suffix.lower() in (".otio", ".fcpxml", ".edl", ".xml"):
-        try:
-            import opentimelineio as otio  # type: ignore[import-not-found]
-        except ImportError:
-            return {
-                "domain": "video",
-                "passed": False,
-                "error": "opentimelineio Python package not installed.",
-            }
-        tl = otio.adapters.read_from_file(str(tpath))
-        missing: list[str] = []
-        clip_count = 0
-        for clip in tl.each_clip():
-            clip_count += 1
-            if isinstance(clip.media_reference, otio.schema.MissingReference):
-                missing.append(clip.name)
-        return {
-            "domain": "video_otio",
-            "passed": len(missing) == 0 and clip_count > 0,
-            "clip_count": clip_count,
-            "missing_references": missing,
-        }
-
-    if not shutil.which("ffmpeg") or not shutil.which("ffprobe"):
-        return {
-            "domain": "video",
-            "passed": False,
-            "error": "ffmpeg/ffprobe not found in PATH.",
-        }
-
-    probe = run_cmd(
-        [
-            "ffprobe",
-            "-v",
-            "error",
-            "-show_entries",
-            "format=duration,nb_streams:stream=codec_type,codec_name,width,height,r_frame_rate,nb_frames",
-            "-of",
-            "json",
-            str(tpath),
-        ],
-        ws,
-        keep_full_stdout=True,
-    )
-
-    has_audio = False
-    total_frames = 0
-    duration_sec = 0.0
-    width = 0
-    height = 0
-    fps = 0.0
-    video_codec: str | None = None
-    audio_codec: str | None = None
-    if probe["passed"]:
-        try:
-            stdout_full = probe.pop("_stdout_full", probe.get("stdout_tail", "{}"))
-            pdata = json.loads(stdout_full)
-            streams = pdata.get("streams", [])
-            duration_sec = float(pdata.get("format", {}).get("duration") or 0.0)
-            vstreams = [s for s in streams if s.get("codec_type") == "video"]
-            astreams = [s for s in streams if s.get("codec_type") == "audio"]
-            has_audio = bool(astreams)
-            if astreams:
-                audio_codec = str(astreams[0].get("codec_name") or "") or None
-            if vstreams:
-                vs = vstreams[0]
-                video_codec = str(vs.get("codec_name") or "") or None
-                width = int(vs.get("width") or 0)
-                height = int(vs.get("height") or 0)
-                fps = round(_parse_fps(str(vs.get("r_frame_rate") or "24/1")), 3)
-                if vs.get("nb_frames") and str(vs["nb_frames"]).isdigit():
-                    total_frames = int(vs["nb_frames"])
-                else:
-                    total_frames = int(duration_sec * (fps or 24.0))
-        except Exception:
-            pass
-
-    qc_cmd = [
-        "ffmpeg",
-        "-hide_banner",
-        "-i",
-        str(tpath),
-        "-vf",
-        "blackdetect=d=0.5:pix_th=0.10,freezedetect=n=0.003:d=2.0",
-    ]
-    if has_audio:
-        qc_cmd.extend(["-af", "silencedetect=n=-50dB:d=2.0,ebur128=peak=true"])
-    qc_cmd.extend(["-f", "null", "-"])
-
-    qc = run_cmd(qc_cmd, ws, timeout=180, keep_full_stderr=True)
-    stderr_full = qc.pop("_stderr_full", qc.get("stderr_tail", ""))
-    black_hits = len(re.findall(r"black_start:", stderr_full))
-    freeze_hits = len(re.findall(r"freeze_start:", stderr_full))
-    silence_hits = len(re.findall(r"silence_start:", stderr_full))
-    silence_durations = [
-        float(m) for m in re.findall(r"silence_duration:\s*([\d.]+)", stderr_full)
-    ]
-    total_silence_sec = round(sum(silence_durations), 3)
-    lufs_matches = re.findall(r"I:\s*(-?\d+(?:\.\d+)?)\s*LUFS", stderr_full)
-    peak_matches = re.findall(r"Peak:\s*(-?\d+(?:\.\d+)?)\s*dBFS", stderr_full)
-    integrated_lufs = float(lufs_matches[-1]) if lufs_matches else None
-    true_peak_dbfs = float(peak_matches[-1]) if peak_matches else None
-    audio_dead = bool(
-        has_audio and duration_sec > 0.0 and total_silence_sec >= 0.9 * duration_sec
-    )
-
-    sheet_path = ws / ".rk" / f"contact_sheet_{tpath.stem}.jpg"
-    sheet_path.parent.mkdir(parents=True, exist_ok=True)
-    step = max(1, min(120, total_frames // 12)) if total_frames > 0 else 120
-    font_opt = ""
-    if os.name == "nt" and Path(r"C:\Windows\Fonts\arial.ttf").is_file():
-        font_opt = "fontfile='C\\:/Windows/Fonts/arial.ttf':"
-
-    vf_sheet = (
-        f"select='not(mod(n\\,{step}))',scale=320:-2,"
-        f"drawtext={font_opt}text='%{{pts\\:hms}}':x=8:y=8:fontsize=16:"
-        f"fontcolor=white:box=1:boxcolor=black@0.6,tile=4x3"
-    )
-    sheet = run_cmd(
-        [
-            "ffmpeg",
-            "-y",
-            "-hide_banner",
-            "-i",
-            str(tpath),
-            "-vf",
-            vf_sheet,
-            "-vsync",
-            "0",
-            "-frames:v",
-            "1",
-            "-q:v",
-            "2",
-            str(sheet_path),
-        ],
-        ws,
-        timeout=120,
-    )
-
-    passed = (
-        probe["passed"]
-        and qc["passed"]
-        and duration_sec > 0.0
-        and black_hits == 0
-        and freeze_hits == 0
-        and not audio_dead
-    )
-    creative_qc = _compute_video_creative_qc(
-        sheet_path,
-        width,
-        height,
-        fps,
-        integrated_lufs,
-        true_peak_dbfs,
-        has_audio,
-    )
-    return {
-        "domain": "video_qc",
-        "passed": passed,
-        "requires_human_contact_sheet_approval": True,
-        "contact_sheet": str(sheet_path) if sheet["passed"] and sheet_path.is_file() else None,
-        "has_audio": has_audio,
-        "metadata": {
-            "duration_sec": round(duration_sec, 3),
-            "width": width,
-            "height": height,
-            "fps": fps,
-            "video_codec": video_codec,
-            "audio_codec": audio_codec,
-        },
-        "audio_qc": {
-            "integrated_lufs": integrated_lufs,
-            "true_peak_dbfs": true_peak_dbfs,
-            "total_silence_sec": total_silence_sec,
-            "audio_dead": audio_dead,
-        },
-        "anomalies": {
-            "black_intervals": black_hits,
-            "freeze_intervals": freeze_hits,
-            "silence_intervals": silence_hits,
-        },
-        "creative_qc": creative_qc,
-        "probe_ok": probe["passed"],
-    }
-
-
-_DATA_SUFFIXES = (
-    ".csv",
-    ".tsv",
-    ".json",
-    ".jsonl",
-    ".ndjson",
-    ".sqlite",
-    ".sqlite3",
-    ".db",
-)
-_DATA_SENTINELS = frozenset(
-    {
-        "nan",
-        "none",
-        "null",
-        "n/a",
-        "#n/a",
-        "#ref!",
-        "#div/0!",
-        "#value!",
-        "#name?",
-        "inf",
-        "-inf",
-        "-9999",
-        "-9999.0",
-        "-99999",
-    }
-)
-
-
-def _reject_json_constant(const: str) -> Any:
-    raise ValueError(f"Non-standard JSON constant: {const}")
-
-
-def _is_csv_formula_cell(raw_val: str) -> bool:
-    if not raw_val:
-        return False
-    if raw_val[0] in ("=", "@", "\t", "\r"):
-        return True
-    stripped = raw_val.strip()
-    if stripped.startswith(("+", "-")) and not re.match(
-        r"^[+-]\d+(?:\.\d+)?$", stripped
-    ):
-        return True
-    return False
-
-
-def _audit_data_file(fp: Path, ws: Path) -> dict[str, Any]:
-    rel = fp.relative_to(ws).as_posix() if fp.is_relative_to(ws) else fp.name
-    suf = fp.suffix.lower()
-    issues: list[str] = []
-
-    if suf in (".csv", ".tsv"):
-        delim = "\t" if suf == ".tsv" else ","
-        try:
-            text = fp.read_text(encoding="utf-8", errors="strict")
-        except UnicodeDecodeError as exc:
-            return {
-                "cmd": f"data_oracle:{rel}",
-                "exit_code": 1,
-                "passed": False,
-                "issues": [f"UTF-8 decode error in {rel}: {exc}"],
-            }
-        rows = list(csv.reader(io.StringIO(text), delimiter=delim))
-        if not rows:
-            issues.append(f"Empty {suf.upper().lstrip('.')} file: {rel}")
-        else:
-            header = [h.strip() for h in rows[0]]
-            if not header or any(not h for h in header):
-                issues.append(f"Blank/empty column header in {rel}")
-            if len(set(header)) != len(header):
-                issues.append(f"Duplicate column header(s) in {rel}")
-            if len(rows) < 2:
-                issues.append(f"Zero data rows in {rel}")
-            expected_cols = len(header)
-            seen_rows: set[tuple[str, ...]] = set()
-            dup_count = 0
-            for idx, row in enumerate(rows[1:], start=2):
-                if len(row) != expected_cols:
-                    issues.append(
-                        f"Ragged row {idx} in {rel}: expected {expected_cols} cols, "
-                        f"got {len(row)}"
-                    )
-                for col_i, cell in enumerate(row):
-                    if _is_csv_formula_cell(cell):
-                        issues.append(
-                            f"Formula injection payload in {rel} row {idx} "
-                            f"col {col_i + 1}"
-                        )
-                    elif cell.strip().lower() in _DATA_SENTINELS:
-                        issues.append(
-                            f"Sentinel/NaN value '{cell.strip()}' in {rel} row {idx} "
-                            f"col {col_i + 1}"
-                        )
-                row_key = tuple(row)
-                if row_key in seen_rows:
-                    dup_count += 1
-                else:
-                    seen_rows.add(row_key)
-            if dup_count:
-                issues.append(f"Duplicate data row(s) ({dup_count}) in {rel}")
-
-    elif suf == ".json":
-        try:
-            raw = fp.read_text(encoding="utf-8", errors="strict")
-            obj = json.loads(raw, parse_constant=_reject_json_constant)
-            if obj is None or (isinstance(obj, (dict, list)) and len(obj) == 0):
-                issues.append(f"Empty JSON payload in {rel}")
-        except Exception as exc:
-            issues.append(f"Invalid JSON in {rel}: {exc}")
-
-    elif suf in (".jsonl", ".ndjson"):
-        try:
-            lines = fp.read_text(encoding="utf-8", errors="strict").splitlines()
-            parsed_count = 0
-            for ln in lines:
-                if not ln.strip():
-                    continue
-                json.loads(ln, parse_constant=_reject_json_constant)
-                parsed_count += 1
-            if parsed_count == 0:
-                issues.append(f"Empty JSONL file: {rel}")
-        except Exception as exc:
-            issues.append(f"Invalid JSONL in {rel}: {exc}")
-
-    elif suf in (".sqlite", ".sqlite3", ".db"):
-        con: sqlite3.Connection | None = None
-        try:
-            con = sqlite3.connect(f"file:{fp.resolve()}?mode=ro", uri=True)
-            integ = con.execute("PRAGMA integrity_check;").fetchall()
-            if integ != [("ok",)]:
-                issues.append(f"SQLite integrity_check failed in {rel}: {integ[:2]}")
-            fk = con.execute("PRAGMA foreign_key_check;").fetchall()
-            if fk:
-                issues.append(
-                    f"SQLite foreign_key_check violation(s) ({len(fk)}) in {rel}"
-                )
-            tables = [
-                r[0]
-                for r in con.execute(
-                    "SELECT name FROM sqlite_master "
-                    "WHERE type='table' AND name NOT LIKE 'sqlite_%'"
-                ).fetchall()
-            ]
-            if not tables:
-                issues.append(f"No user tables in SQLite database: {rel}")
-            else:
-                total_rows = 0
-                for tname in tables:
-                    quoted = '"' + tname.replace('"', '""') + '"'
-                    cnt_row = con.execute(f"SELECT COUNT(*) FROM {quoted}").fetchone()
-                    total_rows += int(cnt_row[0]) if cnt_row else 0
-                if total_rows == 0:
-                    issues.append(f"All tables empty in SQLite database: {rel}")
-        except Exception as exc:
-            issues.append(f"SQLite verification error in {rel}: {exc}")
-        finally:
-            if con is not None:
-                con.close()
-
-    return {
-        "cmd": f"data_oracle:{rel}",
-        "exit_code": 0 if not issues else 1,
-        "passed": len(issues) == 0,
-        "issues": issues[:8],
-    }
-
-
-def verify_data(ws: Path, target: str) -> dict[str, Any]:
-    tpath = (ws / target).resolve()
-    checks: list[dict[str, Any]] = []
-    if tpath.is_file() and tpath.suffix == ".py":
-        checks.append(run_cmd([sys.executable, str(tpath)], ws))
-        return {
-            "domain": "data",
-            "passed": all(c["passed"] for c in checks),
-            "checks": checks,
-        }
-
-    if tpath.is_file() and tpath.suffix.lower() in _DATA_SUFFIXES:
-        checks.append(_audit_data_file(tpath, ws))
-        return {
-            "domain": "data",
-            "passed": all(c["passed"] for c in checks),
-            "checks": checks,
-        }
-
-    skip = {
-        ".agents",
-        ".rk",
-        ".git",
-        ".claude",
-        ".cursor",
-        ".gemini",
-        ".codex",
-        ".openhands",
-        ".github",
-        "node_modules",
-        ".venv",
-        "venv",
-        "target",
-        "dist",
-        "build",
-        ".pytest_cache",
-        "__pycache__",
-    }
-    if tpath.is_dir():
-        data_files = _walk_matching_files(tpath, _DATA_SUFFIXES, skip, limit=40)
-        for df in data_files:
-            checks.append(_audit_data_file(df, ws))
-        has_tests = bool(list(tpath.glob("test_*.py"))) or (tpath / "tests").is_dir()
-        if has_tests:
-            pytest_cmd = resolve_python_tool("pytest")
-            if pytest_cmd:
-                t_arg = str(tpath) if target != "." else "."
-                checks.append(
-                    run_cmd(
-                        [*pytest_cmd, "-q", t_arg],
-                        ws,
-                        env_extra=_build_pythonpath_env(ws),
-                    )
-                )
-    elif target not in ("", "."):
-        pytest_cmd = resolve_python_tool("pytest")
-        if pytest_cmd and tpath.exists():
-            checks.append(
-                run_cmd(
-                    [*pytest_cmd, "-q", target],
-                    ws,
-                    env_extra=_build_pythonpath_env(ws),
-                )
-            )
-
-    if not checks:
-        return {
-            "domain": "data",
-            "passed": False,
-            "error": (
-                "No data files (.csv/.tsv/.json/.jsonl/.sqlite/.db) or "
-                "runnable data tests found under target."
-            ),
-        }
-    return {
-        "domain": "data",
-        "passed": all(c["passed"] for c in checks),
-        "checks": checks,
-    }
-
-
-def _audit_markdown_file(df: Path, ws: Path) -> list[str]:
-    raw = df.read_text(encoding="utf-8", errors="replace")
-    rel = df.relative_to(ws).as_posix() if df.is_relative_to(ws) else df.name
-    issues: list[str] = []
-
-    in_fence: tuple[str, int] | None = None
-    outside_lines: list[tuple[int, str]] = []
-    for ln_no, raw_line in enumerate(raw.splitlines(), start=1):
-        m_f = re.match(r"^\s{0,3}(`{3,}|~{3,})(.*)$", raw_line)
-        if m_f:
-            marker, rest = m_f.group(1), m_f.group(2)
-            ch, flen = marker[0], len(marker)
-            if in_fence is None:
-                if ch == "`" and "`" in rest:
-                    outside_lines.append((ln_no, raw_line))
-                else:
-                    in_fence = (ch, flen)
-                    outside_lines.append((ln_no, "__RK_FENCE_BLOCK__"))
-                continue
-            if ch == in_fence[0] and flen >= in_fence[1] and not rest.strip():
-                in_fence = None
-                continue
-        if in_fence is None:
-            outside_lines.append((ln_no, raw_line))
-
-    if in_fence is not None:
-        issues.append(f"Unclosed fenced code block in {rel}")
-
-    outside_raw = "\n".join(ln for _, ln in outside_lines if ln != "__RK_FENCE_BLOCK__")
-    stripped = re.sub(r"`[^`]+`", "", outside_raw)
-    if re.search(r"\b(TODO|TBD|FIXME|Lorem\s+ipsum)\b", stripped):
-        issues.append(f"Unfinished placeholder (TODO/TBD/FIXME/Lorem ipsum) in {rel}")
-    if re.search(
-        r"\[(?:INSERT|FILL|ADD|REPLACE|YOUR)\b[^\]]*\]|<placeholder\b[^>]*>",
-        stripped,
-        flags=re.IGNORECASE,
-    ):
-        issues.append(f"Template placeholder stub in {rel}")
-
-    link_re = re.compile(r"\[[^\]]+\]\(([^)\s]+)(?:\s+[\"'][^\"']*[\"'])?\)")
-    for m in link_re.finditer(stripped):
-        ref = m.group(1).strip().strip("<>")
-        if not ref or ref.startswith(
-            ("http://", "https://", "file://", "#", "mailto:", "tel:")
-        ):
-            continue
-        clean_ref = ref.split("#", 1)[0].split("?", 1)[0]
-        if not clean_ref:
-            continue
-        target_p = (
-            (ws / clean_ref.lstrip("/"))
-            if clean_ref.startswith("/")
-            else (df.parent / clean_ref)
-        )
-        if not target_p.exists():
-            issues.append(f"Broken relative link '{clean_ref}' in {rel}")
-
-    last_heading: tuple[int, int, str] | None = None
-    has_content = False
-    for ln_no, line in outside_lines:
-        s = line.strip()
-        if s == "__RK_FENCE_BLOCK__":
-            has_content = True
-            continue
-        m_h = re.match(r"^\s{0,3}(#{1,6})\s+(.+?)\s*#*$", line)
-        if m_h:
-            lvl = len(m_h.group(1))
-            if last_heading is not None and not has_content and lvl <= last_heading[1]:
-                issues.append(
-                    f"Empty heading section '{last_heading[2]}' "
-                    f"(line {last_heading[0]}) in {rel}"
-                )
-            last_heading = (ln_no, lvl, m_h.group(2).strip())
-            has_content = False
-            continue
-        if s and not s.startswith("<!--") and s not in ("---", "***", "___"):
-            has_content = True
-    if last_heading is not None and not has_content:
-        issues.append(
-            f"Empty heading section '{last_heading[2]}' "
-            f"(line {last_heading[0]}) in {rel}"
-        )
-
-    table_buf: list[tuple[int, str]] = []
-
-    def _flush_table() -> None:
-        if len(table_buf) >= 2 and any(
-            re.match(r"^\s*\|[\s:-]+(?:\|[\s:-]+)+\|\s*$", r) for _, r in table_buf
-        ):
-            counts = {
-                len(re.split(r"(?<!\\)\|", r.strip()[1:-1])) for _, r in table_buf
-            }
-            if len(counts) > 1:
-                issues.append(
-                    f"Ragged Markdown table column counts {sorted(counts)} "
-                    f"(line {table_buf[0][0]}) in {rel}"
-                )
-        table_buf.clear()
-
-    for ln_no, line in outside_lines:
-        if re.match(r"^\s*\|.*\|\s*$", line) and line != "__RK_FENCE_BLOCK__":
-            table_buf.append((ln_no, line))
-        else:
-            _flush_table()
-    _flush_table()
-
-    return issues
-
-
-_AI_CLICHE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
-    ("in today's fast-paced world", re.compile(r"\bin today'?s fast-paced world\b", re.I)),
-    ("delve into", re.compile(r"\bdelve\s+into\b", re.I)),
-    ("rich tapestry", re.compile(r"\brich\s+tapestry\b", re.I)),
-    ("it's important to note that", re.compile(r"\bit(?:'s|\s+is)\s+important\s+to\s+note\s+that\b", re.I)),
-    ("in conclusion, it is clear", re.compile(r"\bin\s+conclusion,\s+it\s+is\s+clear\b", re.I)),
-    ("dans un monde en constante evolution", re.compile(r"\bdans\s+un\s+monde\s+en\s+constante\s+[eé]volution\b", re.I)),
-    ("il est important de noter que", re.compile(r"\bil\s+est\s+important\s+de\s+noter\s+que\b", re.I)),
-    ("a l'ere du numerique", re.compile(r"\b[àa]\s+l['’]?[eè]re\s+du\s+num[eé]rique\b", re.I)),
-    ("veritable game-changer", re.compile(r"\bv[eé]ritable\s+game[- ]changer\b", re.I)),
-)
-
-
-def _creative_writing_metrics(doc_files: list[Path]) -> dict[str, Any]:
-    """Advisory prose telemetry (word count outside fenced code blocks + AI cliché hits)."""
-    total_words = 0
-    cliche_hits: list[str] = []
-    seen_cliches: set[str] = set()
-    for df in doc_files:
-        try:
-            raw = df.read_text(encoding="utf-8", errors="replace")
-        except OSError:
-            continue
-        prose = re.sub(r"```[\s\S]*?```|~~~[\s\S]*?~~~", " ", raw)
-        total_words += len(re.findall(r"[A-Za-z0-9À-ÖØ-öø-ÿ'’-]+", prose))
-        for label, rx in _AI_CLICHE_PATTERNS:
-            if label not in seen_cliches and rx.search(prose):
-                seen_cliches.add(label)
-                cliche_hits.append(label)
-    craft_warnings = (
-        [f"AI-slop cliché detected ({len(cliche_hits)}): {', '.join(cliche_hits)} — replace with concrete voice."]
-        if cliche_hits
-        else []
-    )
-    return {
-        "word_count": total_words,
-        "ai_cliche_hits": cliche_hits,
-        "craft_warnings": craft_warnings,
-    }
-
-
-def verify_writing(ws: Path, target: str) -> dict[str, Any]:
-    tpath = (ws / target).resolve()
-    skip = {
-        ".agents",
-        ".rk",
-        ".git",
-        "node_modules",
-        ".venv",
-        "venv",
-        "target",
-        "dist",
-        "build",
-    }
-    doc_files = (
-        [tpath]
-        if tpath.is_file()
-        else _walk_matching_files(tpath, (".md",), skip, limit=20)
-    )
-    if not doc_files:
-        return {
-            "domain": "writing",
-            "passed": False,
-            "requires_human_or_evaluator_signoff": True,
-            "error": "No Markdown/writing files found under target.",
-        }
-    issues: list[str] = []
-    for df in doc_files:
-        issues.extend(_audit_markdown_file(df, ws))
-    c_metrics = _creative_writing_metrics(doc_files)
-    return {
-        "domain": "writing",
-        "passed": len(issues) == 0,
-        "requires_human_or_evaluator_signoff": True,
-        "files_checked": len(doc_files),
-        "issues": issues,
-        "creative_metrics": c_metrics,
-        "craft_warnings": c_metrics["craft_warnings"],
-        "checks": [
-            {
-                "cmd": "writing_oracle",
-                "exit_code": 0 if not issues else 1,
-                "passed": len(issues) == 0,
-                "issues": issues[:8],
-            }
-        ],
-    }
-
-
-_CRIT_SECRET_RULES: tuple[tuple[re.Pattern[str], str], ...] = (
-    (
-        re.compile(r"-----BEGIN (?:RSA|OPENSSH|EC|DSA|PGP) PRIVATE KEY-----"),
-        "private key block",
-    ),
-    (re.compile(r"\bAKIA[0-9A-Z]{16}\b"), "AWS access key ID"),
-    (re.compile(r"\bgh[pousr]_[A-Za-z0-9]{20,}\b"), "GitHub token"),
-    (re.compile(r"\bsk-(?:live|proj|ant)-[A-Za-z0-9_-]{16,}\b"), "API secret key"),
-    (re.compile(r"\bAIza[0-9A-Za-z_-]{30,}\b"), "Google API key"),
-    (re.compile(r"\bxox[baprs]-[0-9A-Za-z-]{10,}\b"), "Slack token"),
-    (re.compile(r"\b(?:RK_)?CANARY_[A-Z0-9_]+\b"), "canary credential token"),
-)
+    return {"domain": "code", "passed": all(c["passed"] for c in checks), "checks": checks}
 
 
 def verify_critical(ws: Path, target: str) -> dict[str, Any]:
     tpath = (ws / target).resolve()
-    skip = {
-        ".agents",
-        ".rk",
-        ".git",
-        "node_modules",
-        ".venv",
-        "venv",
-        "target",
-        "dist",
-        "build",
-        "__pycache__",
-    }
-    scan_exts = (
-        ".py",
-        ".js",
-        ".ts",
-        ".jsx",
-        ".tsx",
-        ".md",
-        ".txt",
-        ".json",
-        ".yml",
-        ".yaml",
-        ".toml",
-        ".sh",
-        ".ps1",
-        ".csv",
-        ".sql",
-    )
+    scan_exts = (".py", ".js", ".ts", ".jsx", ".tsx", ".md", ".txt", ".json", ".yml", ".yaml", ".toml", ".sh", ".ps1", ".sql")
     issues: list[str] = []
     if tpath.is_file():
         files = [tpath]
     elif tpath.is_dir():
         files = [
             p
-            for p in _walk_matching_files(tpath, scan_exts, skip, limit=80)
+            for p in _walk_matching_files(tpath, scan_exts, _SKIP_DIRS, limit=80)
             if "tests" not in p.relative_to(ws).parts
         ]
     else:
@@ -1977,14 +1894,10 @@ def verify_critical(ws: Path, target: str) -> dict[str, Any]:
     if (ws / ".git").exists() and shutil.which("git"):
         st = run_cmd(["git", "status", "--porcelain"], ws)
         if st.get("passed"):
-            lines = [
-                x for x in str(st.get("stdout_tail", "")).splitlines() if x.strip()
-            ]
+            lines = [x for x in str(st.get("stdout_tail", "")).splitlines() if x.strip()]
             deleted = [x for x in lines if len(x) >= 2 and "D" in x[:2]]
             if len(deleted) >= 10:
-                issues.append(
-                    f"Destructive mass deletion pending ({len(deleted)} tracked files)"
-                )
+                issues.append(f"Destructive mass deletion pending ({len(deleted)} tracked files)")
             for ln in lines:
                 path_part = ln[3:].strip()
                 if re.search(
@@ -1992,6 +1905,13 @@ def verify_critical(ws: Path, target: str) -> dict[str, Any]:
                     path_part,
                 ) and not ln.startswith("??"):
                     issues.append(f"Tracked/staged sensitive file: {path_part}")
+
+    if (ws / ".rk" / "capabilities.lock.json").is_file():
+        vg = _load_sibling("rk_verify_gate")
+        if vg is not None and hasattr(vg, "verify_gate_integrity"):
+            ok, reason = vg.verify_gate_integrity(ws)
+            if not ok:
+                issues.append(f"Kernel integrity failure: {reason}")
 
     return {
         "domain": "critical",
@@ -2007,8 +1927,7 @@ def verify_critical(ws: Path, target: str) -> dict[str, Any]:
         ],
         "issues": issues,
         "note": (
-            "Deterministic secret/destructive-diff check passed; "
-            "final signoff still required for production mutations."
+            "Deterministic secret/destructive-diff check passed; final signoff required for prod mutations."
             if not issues
             else "Critical safety check failed; resolve secret leak or destructive diff."
         ),
@@ -2017,12 +1936,14 @@ def verify_critical(ws: Path, target: str) -> dict[str, Any]:
 
 def _brief_check_label(chk: dict[str, Any]) -> str:
     raw = str(chk.get("cmd", "")).strip()
+    if raw.startswith("ui_runtime_oracle"):
+        return "ui_runtime"
     if raw == "anti_placeholder_check":
         return "hygiene"
+    if raw == "grounding_check":
+        return f"ground:{chk.get('checks_run', 0)}"
     if raw == "micro_mutation_check":
-        if "killed" in chk and "mutants_tested" in chk:
-            return f"mut:{chk['killed']}/{chk['mutants_tested']}"
-        return "mut"
+        return f"mut:{chk['killed']}/{chk['mutants_tested']}" if "killed" in chk and "mutants_tested" in chk else "mut"
     if "-m pytest" in raw or raw.startswith("pytest"):
         m = re.search(r"(\d+)\s+passed", str(chk.get("stdout_tail", "")))
         return f"pytest:{m.group(1)}" if m else "pytest"
@@ -2034,7 +1955,7 @@ def _brief_check_label(chk: dict[str, Any]) -> str:
 
 
 def brief_report(res: dict[str, Any], max_chars: int = 700) -> str:
-    """Token-cheap rendering of an oracle result: one line when green, failing checks only when red."""
+    """Token-cheap rendering of an oracle result: one line when green, failures only when red."""
     domain = res.get("domain", "?")
     checks = res.get("checks")
     if res.get("passed"):
@@ -2050,15 +1971,6 @@ def brief_report(res: dict[str, Any], max_chars: int = 700) -> str:
         if not out and c.get("error"):
             out = str(c["error"]).strip()
         lines.append(f"- {_brief_check_label(c)} (exit {c.get('exit_code')}):\n{out[-max_chars:]}")
-    if isinstance(res.get("anomalies"), dict):
-        bad_anom = {
-            k: v
-            for k, v in res["anomalies"].items()
-            if v not in (False, 0, [], {}, None)
-        }
-        if bad_anom:
-            anom_txt = json.dumps(bad_anom, separators=(",", ":"), ensure_ascii=False)
-            lines.append(f"- anomalies: {anom_txt[-max_chars:]}")
     if isinstance(res.get("issues"), list) and res["issues"]:
         lines.append("- issues: " + "; ".join(str(x) for x in res["issues"][:5]))
     if len(lines) == 1:
@@ -2068,20 +1980,15 @@ def brief_report(res: dict[str, Any], max_chars: int = 700) -> str:
 
 def main() -> int:
     _configure_stdio()
-    parser = argparse.ArgumentParser(
-        description="reliability-kernel deterministic domain oracle runner v0.1"
-    )
-    parser.add_argument(
-        "--domain",
-        required=True,
-        choices=("code", "ui", "game", "video", "data", "writing", "critical"),
-    )
+    parser = argparse.ArgumentParser(description="reliability-kernel deterministic oracle runner v1.0.0")
+    parser.add_argument("--domain", required=True, choices=("code", "ui", "critical"))
     parser.add_argument("--target", default=".")
     parser.add_argument("--workspace", default=".")
-    parser.add_argument("--live", action="store_true", help="Run live Chromium checks on UI domain via rk_vision")
-    parser.add_argument("--mutate", action="store_true", help="Run AST micro-mutation boundary check on Python tests")
-    parser.add_argument("--hitbox-json", default=None, help="Optional physics/hitbox invariant JSON path for game domain")
-    parser.add_argument("--brief", action="store_true", help="Token-cheap output: one line if green, failures only if red")
+    parser.add_argument("--mutate", action="store_true", help="Run AST micro-mutation check on Python tests")
+    parser.add_argument("--runtime", action="store_true", help="Run headless Playwright runtime UI oracle (0 MB VRAM)")
+    parser.add_argument("--strict-ui", action="store_true", help="Enable opt-in framing & layout-structure hard gates in UI runtime oracle")
+    parser.add_argument("--capture", default="", help="Directory to save rendered UI viewport PNG screenshots for visual inspection")
+    parser.add_argument("--brief", action="store_true", help="Compact output")
     parser.add_argument("--no-receipt", action="store_true", help="Do not write .rk/last_verify.json receipt")
     args = parser.parse_args()
 
@@ -2089,15 +1996,14 @@ def main() -> int:
     if args.domain == "code":
         res = verify_code(ws, args.target, mutate=args.mutate)
     elif args.domain == "ui":
-        res = verify_ui(ws, args.target, live=args.live)
-    elif args.domain == "game":
-        res = verify_game(ws, args.target, hitbox_json=args.hitbox_json)
-    elif args.domain == "video":
-        res = verify_video(ws, args.target)
-    elif args.domain == "data":
-        res = verify_data(ws, args.target)
-    elif args.domain == "writing":
-        res = verify_writing(ws, args.target)
+        cap_dir = Path(args.capture).resolve() if str(args.capture).strip() else None
+        res = verify_ui(
+            ws,
+            args.target,
+            runtime=args.runtime,
+            strict_ui=args.strict_ui,
+            capture_dir=cap_dir,
+        )
     else:
         res = verify_critical(ws, args.target)
 
@@ -2113,6 +2019,7 @@ def main() -> int:
             "domain": args.domain,
             "target": args.target,
             "passed": bool(res.get("passed")),
+            "ts_epoch": round(time.time(), 3),
             "workspace_fingerprint": fp,
             "verified_at_utc": dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         }

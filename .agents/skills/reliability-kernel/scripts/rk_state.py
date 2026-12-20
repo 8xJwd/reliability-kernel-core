@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-rk_state.py — External Durable State, Batched Milestones, and 2-Strike Circuit Breaker (v0.1).
+rk_state.py — External Durable State, Batched Milestones, and 2-Strike Circuit Breaker (v1.0.0).
 """
 from __future__ import annotations
 
@@ -122,7 +122,7 @@ def _list_untracked(ws: Path) -> list[str]:
     return sorted(kept)
 
 
-def _check_last_verify_not_failed(ws: Path, rk_dir: Path) -> str | None:
+def _check_last_verify_not_failed(rk_dir: Path) -> str | None:
     lv = rk_dir / "last_verify.json"
     if not lv.is_file():
         return None
@@ -138,7 +138,7 @@ def _check_last_verify_not_failed(ws: Path, rk_dir: Path) -> str | None:
 def main() -> int:
     _configure_stdio()
     parser = argparse.ArgumentParser(
-        description="reliability-kernel external state & circuit breaker v0.1"
+        description="reliability-kernel external state & circuit breaker v1.0.0"
     )
     parser.add_argument("--workspace", default=".")
     parser.add_argument(
@@ -330,7 +330,7 @@ def _dispatch(
         return 0
 
     if args.mark_pass:
-        err_lv = _check_last_verify_not_failed(ws, rk_dir)
+        err_lv = _check_last_verify_not_failed(rk_dir)
         if err_lv:
             print(json.dumps({"error": err_lv}))
             return 1
@@ -347,7 +347,7 @@ def _dispatch(
         return 0
 
     if args.batch_pass:
-        err_lv = _check_last_verify_not_failed(ws, rk_dir)
+        err_lv = _check_last_verify_not_failed(rk_dir)
         if err_lv:
             print(json.dumps({"error": err_lv}))
             return 1

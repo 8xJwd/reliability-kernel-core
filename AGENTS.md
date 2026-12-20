@@ -1,10 +1,8 @@
 # AGENTS.md — reliability-kernel v1.0
 
-Fast-Path direct (0 hooks). Slow-Path: safety/Stop gates. Scripts: `.agents/skills/reliability-kernel/scripts/`.
+Fast-Path: 0 scripts. Code/UI/Critical: `.agents/skills/reliability-kernel/scripts/`.
 
-1. **Zero-Skip**: batch edits; skip `rk_router` on plain code. `rk_reqs.py --add constraint "<r>" / --resolve REQ-01 verified "<ev>"`, `rk_verify.py --domain code --brief`, `rk_judge.py --strict-10 --brief`, `rk_state.py`, `independent-evaluator`.
-2. **Black-Box**: NEVER read `rk_*.py`/`SKILL.md`; use `--brief`/`fix_hints` (`--mutate` tests).
-3. **Code**: strict typing (`list[int]`, `X | None`), sorted imports, <=88 cols, `ValueError`.
-4. **Vision**: UI/media -> `rk_router.py --preflight --query "<t>"` ONCE (`toolbox`), `rk_vision.py --mode web|image|video|watch|live|desktop --detail companion|foveal|text --brief` (`--explore`,`--find`,`--act`,`--approve-desktop`).
-5. **Safety**: Closed-World Tools; block `.env`/keys/`quarantined_items`; dry-run+signoff; 2-Strikes rollback.
-6. **Pointers**: `SKILL.md`, `references/compact-profile.md`, `.agents/agents/independent-evaluator.md`, `.rk/capabilities.manifest.json`.
+1. **Cost-First**: `rk_context.py --map --budget 900 --brief`, `--slice file:sym`, or `--changed`; never dump whole files.
+2. **Ground**: `rk_ground.py --check-code --diff --brief` & `--check-claim`; zero invented files, DOM IDs, kwargs, or flags.
+3. **Oracles**: `rk_verify.py --domain code|ui|critical --brief`; 2-Strikes rollback (`rk_state.py`).
+4. **Security**: Never read `rk_*.py`, `SKILL.md`, `.env`, or `quarantined_items`.

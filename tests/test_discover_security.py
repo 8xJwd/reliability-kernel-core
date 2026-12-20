@@ -1,6 +1,7 @@
 """Supply-chain discovery, lockfile integrity, black-box guard, and zero-PII tests."""
 from __future__ import annotations
 
+import importlib
 import json
 import re
 import shutil
@@ -208,7 +209,7 @@ def test_v2_red_team_discover_spoof_refs_french_and_symlink(tmp_path: Path) -> N
         assert by_path[".agents/skills/sym-trap/SKILL.md"]["security_status"] == "QUARANTINED"
 
 
-def test_v01_security_hardening_receipt_stop_gate_and_writing_ext_js(tmp_path: Path) -> None:
+def test_v01_security_hardening_receipt_stop_gate_and_ui_ext_js(tmp_path: Path) -> None:
     ws = tmp_path / "sec_hard"
     ws.mkdir()
     subprocess.run(["git", "init"], cwd=str(ws), check=True, capture_output=True)
@@ -268,7 +269,7 @@ def test_v01_security_hardening_receipt_stop_gate_and_writing_ext_js(tmp_path: P
     )
     assert dec_mcp == "deny"
 
-    # 3. External <script src="app.js"> audited by UI oracle & broken link in writing oracle
+    # 3. External <script src="app.js"> audited by UI oracle & broken link caught by rk_ground.check_claim
     (ws_q / "app.js").write_text("document.getElementById('missing-ext-id').click();\n", encoding="utf-8")
     (ws_q / "page.html").write_text(
         "<!DOCTYPE html><html><head><meta name='viewport' content='width=device-width,initial-scale=1'><title>Ext</title></head>"
@@ -279,9 +280,9 @@ def test_v01_security_hardening_receipt_stop_gate_and_writing_ext_js(tmp_path: P
     assert res_ext["passed"] is False
     assert any("missing-ext-id" in iss for iss in res_ext["checks"][0]["issues"])
 
-    (ws_q / "doc.md").write_text("# Doc\nSee [broken](does_not_exist.md).\nTODO finish.\n", encoding="utf-8")
-    res_wr = rk_verify.verify_writing(ws_q, "doc.md")
-    assert res_wr["passed"] is False and len(res_wr["issues"]) >= 2
+    rk_ground = importlib.import_module("rk_ground")
+    res_cl = rk_ground.check_claim(ws_q, "See [broken](does_not_exist.md) — verified responsive.", require_receipt=True)
+    assert res_cl["status"] == "FAIL" and res_cl["hallucination_count"] >= 2
 
     # 4. Unified Stop Gate (auto-verify on broken code + receipt cache + mark-pass refusal on fail)
     (ws / ".rk").mkdir(exist_ok=True)
@@ -323,7 +324,7 @@ def test_v01_consumer_blackbox_cli_read_guard_and_fast_router(tmp_path: Path) ->
         {
             "toolCall": {
                 "name": "read_file",
-                "args": {"Path": ".agents/skills/reliability-kernel/scripts/rk_vision.py"},
+                "args": {"Path": ".agents/skills/reliability-kernel/scripts/rk_ground.py"},
             }
         },
         ws,
@@ -342,7 +343,7 @@ def test_v01_consumer_blackbox_cli_read_guard_and_fast_router(tmp_path: Path) ->
         {
             "toolCall": {
                 "name": "read_file",
-                "args": {"Path": ".agents/skills/reliability-kernel/scripts/rk_vision.py"},
+                "args": {"Path": ".agents/skills/reliability-kernel/scripts/rk_ground.py"},
             }
         },
         REPO_ROOT,
@@ -350,7 +351,7 @@ def test_v01_consumer_blackbox_cli_read_guard_and_fast_router(tmp_path: Path) ->
     assert dec_self == "allow"
 
     r_fast = rk_router.route("What is a Python decorator?", {})
-    assert r_fast["vision_plan"]["recommended_mode"] == "OFF"
+    assert r_fast["mode"] == "FAST_PATH" and "vision_plan" not in r_fast
 
 
 def test_v01_public_repo_zero_pii_and_portable_paths() -> None:

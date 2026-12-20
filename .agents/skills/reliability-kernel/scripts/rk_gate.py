@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-rk_gate.py — Universal Multi-Platform Lifecycle Hook Adapter (v0.1 Hardened).
+rk_gate.py — Universal Multi-Platform Lifecycle Hook Adapter (v1.0.0).
 Implements: (1) Closed-World MCP Resolution Rung, (2) Mechanical Zero-Read
 Quarantine Enforcement, (3) Fail-Closed PreToolUse Security & State-Integrity Veto,
 and (4) PostInvocation/Stop Completion Oracle Gate.
@@ -2325,12 +2325,13 @@ _READONLY_SHELL_HEADS = {
 }
 
 _SAFE_KERNEL_CLI_SCRIPTS = {
+    "rk_context.py",
+    "rk_ground.py",
     "rk_judge.py",
     "rk_verify.py",
     "rk_router.py",
     "rk_reqs.py",
     "rk_state.py",
-    "rk_vision.py",
     "rk_verify_gate.py",
 }
 
@@ -2389,7 +2390,6 @@ _PROTECTED_KERNEL_SAMPLE_NAMES = (
     "rk_router.py",
     "rk_state.py",
     "rk_verify.py",
-    "rk_vision.py",
     "rk_mcp.py",
 )
 
@@ -3833,6 +3833,36 @@ def evaluate_pre_tool(
                         f"Fail-closed PreToolUse veto: modifying hook/kernel enforcement file '{val}' is blocked.",
                     )
 
+    if os.environ.get("RK_STRICT_SLICE") == "1" and tool_name in {"Read", "read_file", "view_file"}:
+        has_slice_bounds = any(
+            args.get(k) is not None
+            for k in ("offset", "limit", "StartLine", "EndLine", "start_line", "end_line")
+        )
+        if not has_slice_bounds:
+            ws_real = workspace.resolve()
+            slice_exts = (".py", ".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx", ".go", ".rs", ".html", ".css")
+            for path_key in PROTECTED_PATH_KEYS:
+                raw_p = args.get(path_key)
+                if not isinstance(raw_p, str) or not raw_p.strip():
+                    continue
+                cand_p = Path(raw_p.strip())
+                fp = cand_p.resolve() if cand_p.is_absolute() else (ws_real / cand_p).resolve()
+                if (
+                    fp.is_file()
+                    and fp.is_relative_to(ws_real)
+                    and fp.suffix.lower() in slice_exts
+                    and fp.stat().st_size <= 512_000
+                ):
+                    nlines = len(fp.read_text(encoding="utf-8", errors="ignore").splitlines())
+                    if nlines > 250:
+                        rel = fp.relative_to(ws_real).as_posix()
+                        return (
+                            "deny",
+                            f"[RK-COST] Strict slice mode (RK_STRICT_SLICE=1): '{rel}' has {nlines} lines. "
+                            f"Use rk_context.py --map / --slice {rel}:<symbol> or pass StartLine/EndLine.",
+                        )
+                    break
+
     return "allow", ""
 
 
@@ -4086,7 +4116,8 @@ def _auto_verify_on_stop(
             if not py_res.get("passed"):
                 failures.append(rk_verify.brief_report(py_res))
         if has_html:
-            ui_res = rk_verify.verify_ui(workspace, ".")
+            ui_runtime = os.environ.get("RK_STOP_UI_RUNTIME") == "1"
+            ui_res = rk_verify.verify_ui(workspace, ".", runtime=ui_runtime)
             if not ui_res.get("passed"):
                 failures.append(rk_verify.brief_report(ui_res))
         if not failures:
@@ -4201,7 +4232,7 @@ def _quick_html_issue(text: str) -> str | None:
 
 
 def evaluate_pre_invocation(workspace: Path) -> str:
-    """Pops one-shot pending alert or surfaces fresh live-vision regression (<15s)."""
+    """Pops one-shot pending alert queued by post-tool hooks."""
     rk_dir = workspace / ".rk"
     now = time.time()
     alert_path = rk_dir / "pending_alert.json"
@@ -4219,35 +4250,6 @@ def evaluate_pre_invocation(workspace: Path) -> str:
             ts = float(doc.get("ts") or 0.0)
             if msg and (now - ts) <= 120.0:
                 return msg
-
-    live_path = rk_dir / "live_vision.json"
-    if live_path.is_file():
-        try:
-            live = json.loads(live_path.read_text(encoding="utf-8"))
-        except Exception:
-            live = {}
-        if isinstance(live, dict):
-            age = now - float(live.get("updated_at_epoch") or 0.0)
-            rev = int(live.get("revision") or 0)
-            dp = live.get("delta_vs_prev") or {}
-            regr = dp.get("regressed", []) if isinstance(dp, dict) else []
-            if 0.0 <= age <= 15.0 and rev > 0 and (live.get("passed") is False or bool(regr)):
-                pulse_path = rk_dir / "session_pulse.json"
-                try:
-                    pulse = json.loads(pulse_path.read_text(encoding="utf-8")) if pulse_path.is_file() else {}
-                    if not isinstance(pulse, dict):
-                        pulse = {}
-                except Exception:
-                    pulse = {}
-                if int(pulse.get("last_live_rev_notified") or 0) < rev:
-                    pulse["last_live_rev_notified"] = rev
-                    _atomic_write_json(pulse_path, pulse)
-                    hints = live.get("fix_hints") or []
-                    detail_s = str(hints[0])[:110] if hints else ("regressed=" + ",".join(str(x) for x in regr[:3]))
-                    return (
-                        f"[RK-LIVE] Visual defect on {live.get('target', 'ui')} (rev #{rev}): "
-                        f"{detail_s} (run rk_vision --mode live --brief)."
-                    )
     return ""
 
 
@@ -4345,9 +4347,9 @@ def evaluate_post_tool(
                 css_err = _check_css_braces(fp.read_text(encoding="utf-8", errors="replace"))
                 if css_err:
                     alert_msg = f"[RK-LIVE] CSS brace mismatch in {rel}: {css_err}."
-            elif suf in (".js", ".mjs") and size_b <= 131_072:
+            elif suf in (".js", ".mjs", ".ts", ".tsx") and size_b <= 131_072:
                 node_bin = importlib.import_module("shutil").which("node")
-                if node_bin:
+                if node_bin and suf in (".js", ".mjs"):
                     import subprocess
 
                     try:
@@ -4364,6 +4366,19 @@ def evaluate_post_tool(
                             alert_msg = f"[RK-LIVE] JS syntax error in {rel}: {' | '.join(err_ln)[:120]}."
                     except Exception:
                         pass
+            if not alert_msg and suf in (".py", ".js", ".mjs", ".ts", ".tsx", ".html", ".htm", ".go", ".rs") and size_b <= 256_000:
+                try:
+                    script_dir = str(Path(__file__).resolve().parent)
+                    if script_dir not in sys.path:
+                        sys.path.insert(0, script_dir)
+                    rk_gnd = importlib.import_module("rk_ground")
+                    g_res = rk_gnd.check_code(ws_real, files=[rel])
+                    if isinstance(g_res, dict) and int(g_res.get("hallucination_count") or 0) > 0:
+                        hints = g_res.get("fix_hints") or []
+                        first_hint = str(hints[0])[:180] if hints else f"hallucination in {rel}"
+                        alert_msg = f"[RK-GROUND] Grounding defect in {rel}: {first_hint}"
+                except Exception:
+                    pass
             if not alert_msg and alert_path.is_file():
                 try:
                     cur_a = json.loads(alert_path.read_text(encoding="utf-8"))
@@ -4429,6 +4444,29 @@ def evaluate_post_tool(
                             "without passing oracle — pause and run rk_verify --brief."
                         )
             break
+
+    read_tools = {"Read", "read_file", "view_file", "view_file_outline"}
+    has_slice_bounds = any(
+        args.get(k) is not None for k in ("offset", "limit", "StartLine", "EndLine", "start_line", "end_line")
+    )
+    if not alert_msg and tool_name in read_tools and not has_slice_bounds:
+        ws_real = workspace.resolve()
+        for path_key in PROTECTED_PATH_KEYS:
+            val = args.get(path_key)
+            if not isinstance(val, str) or not val.strip():
+                continue
+            p = Path(val.strip())
+            fp = p.resolve() if p.is_absolute() else (ws_real / p).resolve()
+            if fp.is_file() and fp.is_relative_to(ws_real):
+                rel = fp.relative_to(ws_real).as_posix()
+                if fp.suffix.lower() in (".py", ".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx", ".go", ".rs", ".html", ".css") and fp.stat().st_size <= 512_000:
+                    nlines = len(fp.read_text(encoding="utf-8", errors="ignore").splitlines())
+                    if nlines > 250:
+                        alert_msg = (
+                            f"[RK-COST] Unbounded read on {rel} ({nlines} lines) — "
+                            f"prefer rk_context.py --map or --slice {rel}:<symbol> to save tokens."
+                        )
+                break
 
     cmd_tools = {
         "run_command",
@@ -4633,9 +4671,7 @@ def main() -> int:
                 except Exception:
                     pass
             rk_dir_fast = ws / ".rk"
-            if not (rk_dir_fast / "pending_alert.json").is_file() and not (
-                rk_dir_fast / "live_vision.json"
-            ).is_file():
+            if not (rk_dir_fast / "pending_alert.json").is_file():
                 return emit_response(args.platform, "pre_invocation", "allow", "")
             msg = evaluate_pre_invocation(ws)
             return emit_response(args.platform, "pre_invocation", "allow", msg)

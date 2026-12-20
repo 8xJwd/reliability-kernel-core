@@ -203,6 +203,3 @@ def _make_clean_project(ws: Path) -> None:
         encoding="utf-8",
         newline="\n",
     )
-    (ws / "docs" / "assets" / "banner.png").write_bytes(
-        b"\x89PNG\r\n\x1a\n" + b"\x00" * 160
-    )

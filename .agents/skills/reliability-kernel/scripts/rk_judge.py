@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""reliability-kernel automatic 6-pillar self-judgment and defect diagnosis engine."""
+"""reliability-kernel automatic 5-pillar self-judgment and defect diagnosis engine."""
 
 from __future__ import annotations
 
@@ -25,7 +25,6 @@ PILLAR_ORDER: tuple[str, ...] = (
     "tests_and_verification",
     "requirements_and_completeness",
     "docs_and_contracts",
-    "platform_and_media_craft",
 )
 
 _SKIP_DIRS: frozenset[str] = frozenset(
@@ -145,7 +144,6 @@ class WorkspaceIndex:
         self.text_files: list[tuple[str, Path]] = []
         self.crlf_candidates: list[tuple[str, Path]] = []
         self.env_files: list[tuple[str, Path]] = []
-        self.media_files: list[tuple[str, Path]] = []
         self._bytes_cache: dict[str, bytes] = {}
         self._text_cache: dict[str, str] = {}
         self._ast_cache: dict[str, ast.Module | SyntaxError] = {}
@@ -170,10 +168,6 @@ class WorkspaceIndex:
             self.text_files.append((rel, path))
         if ext in _CRLF_CODE_EXTS:
             self.crlf_candidates.append((rel, path))
-        if ext in (".png", ".mp4") and (
-            self.has_targets or rel.startswith("docs/assets/")
-        ):
-            self.media_files.append((rel, path))
 
     def _walk_dir(self, start_dir: Path, seen: set[str]) -> None:
         for dirpath, dirnames, filenames in os.walk(start_dir, topdown=True):
@@ -791,6 +785,47 @@ def _judge_code_quality(
                     "stay identical."
                 ),
             )
+
+    bad_json: list[str] = []
+    for rel, jf in idx.json_files:
+        if jf.stat().st_size > 2_000_000:
+            continue
+        try:
+            json.loads(idx.read_text(rel, jf))
+        except Exception as exc:
+            bad_json.append(f"{rel}({exc})")
+    if bad_json:
+        _add_defect(
+            scores,
+            defects,
+            defect_id="CODE-BAD-JSON",
+            pillar=pillar,
+            severity="high",
+            deduction=min(3.0, 1.5 * len(bad_json)),
+            target=", ".join(bad_json[:2]),
+            message=f"Invalid JSON file(s): {', '.join(bad_json[:2])}",
+            fix_hint=f"Fix JSON syntax in {bad_json[0].split('(')[0]}.",
+        )
+
+    bad_html: list[str] = []
+    for rel, hf in idx.html_files:
+        txt = idx.read_text(rel, hf).lower()
+        if "<html" not in txt and "<!doctype" not in txt:
+            bad_html.append(f"{rel}(no_html_root)")
+        elif txt.count("<script") != txt.count("</script>"):
+            bad_html.append(f"{rel}(unbalanced_script_tag)")
+    if bad_html:
+        _add_defect(
+            scores,
+            defects,
+            defect_id="CODE-BAD-HTML",
+            pillar=pillar,
+            severity="medium",
+            deduction=1.0,
+            target=", ".join(bad_html[:3]),
+            message=f"HTML structure defect(s): {', '.join(bad_html[:3])}",
+            fix_hint=f"Fix HTML root/script tags in {bad_html[0].split('(')[0]}.",
+        )
 
     if mode != "full":
         return
@@ -1497,126 +1532,6 @@ def _judge_docs_and_contracts(
     details["contracts"] = contract_info
 
 
-def _judge_platform_and_media(
-    idx: WorkspaceIndex,
-    mode: str,
-    scores: dict[str, float],
-    defects: list[dict[str, Any]],
-    details: dict[str, Any],
-) -> None:
-    ws = idx.ws
-    pillar = "platform_and_media_craft"
-    bad_json: list[str] = []
-    for rel, jf in idx.json_files:
-        if jf.stat().st_size > 2_000_000:
-            continue
-        try:
-            json.loads(idx.read_text(rel, jf))
-        except Exception as exc:
-            bad_json.append(f"{rel}({exc})")
-
-    if bad_json:
-        _add_defect(
-            scores,
-            defects,
-            defect_id="CRAFT-BAD-JSON",
-            pillar=pillar,
-            severity="high",
-            deduction=min(3.0, 1.5 * len(bad_json)),
-            target=", ".join(bad_json[:2]),
-            message=f"Invalid JSON file(s): {', '.join(bad_json[:2])}",
-            fix_hint=f"Fix JSON syntax in {bad_json[0].split('(')[0]}.",
-        )
-
-    bad_media: list[str] = []
-    for rel, af in idx.media_files:
-        try:
-            size = af.stat().st_size
-            with af.open("rb") as fh:
-                head = fh.read(32)
-        except OSError:
-            bad_media.append(rel)
-            continue
-        if size < 128:
-            bad_media.append(f"{rel}(too_small)")
-        elif af.suffix.lower() == ".png" and not head.startswith(b"\x89PNG\r\n\x1a\n"):
-            bad_media.append(f"{rel}(bad_png_header)")
-        elif af.suffix.lower() == ".mp4" and b"ftyp" not in head:
-            bad_media.append(f"{rel}(bad_mp4_header)")
-
-    if bad_media:
-        _add_defect(
-            scores,
-            defects,
-            defect_id="CRAFT-CORRUPT-MEDIA",
-            pillar=pillar,
-            severity="high",
-            deduction=2.0,
-            target=", ".join(bad_media[:3]),
-            message=f"Corrupt or empty media asset(s): {', '.join(bad_media[:3])}",
-            fix_hint=f"Re-render valid asset for {bad_media[0].split('(')[0]}.",
-        )
-
-    bad_html: list[str] = []
-    for rel, hf in idx.html_files:
-        txt = idx.read_text(rel, hf).lower()
-        if "<html" not in txt and "<!doctype" not in txt:
-            bad_html.append(f"{rel}(no_html_root)")
-        elif txt.count("<script") != txt.count("</script>"):
-            bad_html.append(f"{rel}(unbalanced_script_tag)")
-
-    if bad_html:
-        _add_defect(
-            scores,
-            defects,
-            defect_id="CRAFT-BAD-HTML",
-            pillar=pillar,
-            severity="medium",
-            deduction=1.0,
-            target=", ".join(bad_html[:3]),
-            message=f"HTML structure defect(s): {', '.join(bad_html[:3])}",
-            fix_hint=f"Fix HTML root/script tags in {bad_html[0].split('(')[0]}.",
-        )
-
-    ffprobe = shutil.which("ffprobe")
-    if mode == "full" and ffprobe and idx.media_files:
-        mp4s = [(r, p) for r, p in idx.media_files if p.suffix.lower() == ".mp4"]
-        for rel_m, mp4 in mp4s[:4]:
-            pr = subprocess.run(
-                [
-                    ffprobe,
-                    "-v",
-                    "error",
-                    "-show_entries",
-                    "stream=codec_type",
-                    "-of",
-                    "json",
-                    str(mp4),
-                ],
-                cwd=str(ws),
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                timeout=15,
-                check=False,
-            )
-            if pr.returncode != 0:
-                _add_defect(
-                    scores,
-                    defects,
-                    defect_id="CRAFT-FFPROBE-FAIL",
-                    pillar=pillar,
-                    severity="high",
-                    deduction=1.5,
-                    target=rel_m,
-                    message=f"ffprobe failed to decode {rel_m}.",
-                    fix_hint=f"Re-encode {rel_m} cleanly with FFmpeg.",
-                )
-
-    details["assets_checked"] = len(idx.media_files)
-
-
 def judge_workspace(
     workspace: Path | str = ".",
     mode: str = "fast",
@@ -1626,7 +1541,7 @@ def judge_workspace(
     write_receipt: bool = True,
     from_hook: bool = False,
 ) -> dict[str, Any]:
-    """Evaluate a workspace across 6 pillars (0-10) with prioritized defect hints."""
+    """Evaluate a workspace across 5 pillars (0-10) with prioritized defect hints."""
     ws = Path(workspace).resolve()
     if mode not in ("fast", "full"):
         raise ValueError(f"Unsupported mode: {mode!r} (expected 'fast' or 'full')")
@@ -1643,7 +1558,6 @@ def judge_workspace(
     _judge_tests(idx, mode, scores, defects, details)
     _judge_requirements(idx, scores, defects, details)
     _judge_docs_and_contracts(idx, scores, defects, details)
-    _judge_platform_and_media(idx, mode, scores, defects, details)
 
     defects.sort(
         key=lambda d: (
@@ -1704,7 +1618,7 @@ def judge_workspace(
 
 def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     ap = argparse.ArgumentParser(
-        description="reliability-kernel automatic 6-pillar self-judgment engine"
+        description="reliability-kernel automatic 5-pillar self-judgment engine"
     )
     ap.add_argument("--workspace", default=".", help="Workspace path to judge")
     ap.add_argument(
@@ -1733,7 +1647,7 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     ap.add_argument(
         "--strict-10",
         action="store_true",
-        help="Fail unless all 6 pillars score 10.0/10",
+        help="Fail unless all 5 pillars score 10.0/10",
     )
     ap.add_argument(
         "--brief",

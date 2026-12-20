@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-rk_reqs.py — Zero-Skip Requirements & Negative Constraints Tracker (v0.1).
+rk_reqs.py — Zero-Skip Requirements & Negative Constraints Tracker (v1.0.0).
 Stores captured prompt hash, verbatim prompt, mode, and explicit REQ-01..N items in
 .rk/requirements.json. Python 3.10+ stdlib only. Clean JSON on stdout, logs on stderr.
 """
@@ -230,7 +230,7 @@ def check_requirements_gate(workspace: Path) -> tuple[bool, str]:
 def main() -> int:
     _configure_stdio()
     parser = argparse.ArgumentParser(
-        description="reliability-kernel Zero-Skip Requirements Tracker (v0.1)"
+        description="reliability-kernel Zero-Skip Requirements Tracker (v1.0.0)"
     )
     parser.add_argument("--workspace", default=".")
     parser.add_argument("--capture", help="Capture prompt idempotently by sha256")

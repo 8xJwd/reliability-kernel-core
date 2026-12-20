@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
-rk_mcp.py — Optional Zero-Dependency Stdio MCP Server for reliability-kernel (v0.1).
-Exposes strictly-typed tools (rk_preflight, rk_see, rk_verify, rk_state) over JSON-RPC 2.0
+rk_mcp.py — Optional Zero-Dependency Stdio MCP Server for reliability-kernel (v1.0.0).
+Exposes strictly-typed tools (rk_preflight, rk_context, rk_ground, rk_verify, rk_state) over JSON-RPC 2.0
 using Python 3.10+ stdlib only. Supports both Content-Length framing and JSONL stdio.
 """
 from __future__ import annotations
@@ -15,6 +15,7 @@ import os
 import socket
 import subprocess
 import sys
+import time
 import urllib.parse
 from pathlib import Path
 from typing import Any
@@ -31,58 +32,27 @@ def _load_sibling(mod_name: str) -> Any:
 TOOLS_SPEC: list[dict[str, Any]] = [
     {
         "name": "rk_preflight",
-        "description": "Route task into tier, cognitive posture, visual surface (agent_browser/host_desktop/media_file), and verified lessons.",
+        "description": "Route task into tier, domain rubric, AST repo_map, and verified lessons.",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "query": {"type": "string", "description": "Concise summary of the user request."},
-                "model_vision": {
-                    "type": "string",
-                    "enum": ["auto", "native-strong", "native-weak", "text-only"],
-                },
-                "agent_feedback": {"type": "string"},
-                "agent_surface": {"type": "string", "enum": ["auto", "browser", "none"]},
+                "budget": {"type": "integer"},
             },
             "required": ["query"],
         },
     },
     {
-        "name": "rk_see",
-        "description": "Inspect web/image/video/live/desktop UI using adaptive foveal vision, --find, motion check, or live --act.",
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "mode": {
-                    "type": "string",
-                    "enum": ["probe", "web", "image", "video", "desktop", "live"],
-                },
-                "target": {"type": "string"},
-                "detail": {"type": "string", "enum": ["companion", "foveal", "text"]},
-                "find": {"type": "string"},
-                "actions": {"type": "array", "items": {"type": "object"}},
-                "at_sec": {"type": "number"},
-                "motion_ms": {"type": "integer"},
-                "responsive": {"type": "boolean"},
-                "explore": {"type": "boolean"},
-                "window_title": {"type": "string"},
-                "approve_desktop": {"type": "boolean"},
-                "brief": {"type": "boolean"},
-            },
-            "required": ["mode"],
-        },
-    },
-    {
         "name": "rk_verify",
-        "description": "Run deterministic domain oracle (code, ui, game, video, data, writing, critical) and write receipt.",
+        "description": "Run deterministic domain oracle (code, ui, critical) and write receipt.",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "domain": {
                     "type": "string",
-                    "enum": ["code", "ui", "game", "video", "data", "writing", "critical"],
+                    "enum": ["code", "ui", "critical"],
                 },
                 "target": {"type": "string"},
-                "live": {"type": "boolean"},
                 "mutate": {"type": "boolean"},
                 "brief": {"type": "boolean"},
             },
@@ -101,6 +71,48 @@ TOOLS_SPEC: list[dict[str, Any]] = [
                 },
                 "milestone_id": {"type": "string"},
                 "reason": {"type": "string"},
+            },
+            "required": ["action"],
+        },
+    },
+    {
+        "name": "rk_context",
+        "description": "Surgical AST context slicer & budgeted repo-map indexer to cut token cost.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "action": {
+                    "type": "string",
+                    "enum": ["map", "slice", "symbol", "deps", "changed"],
+                },
+                "query": {"type": "string"},
+                "budget_tokens": {"type": "integer"},
+                "specs": {"type": "array", "items": {"type": "string"}},
+                "name": {"type": "string"},
+                "kind": {
+                    "type": "string",
+                    "enum": ["all", "function", "class", "method", "const"],
+                },
+            },
+            "required": ["action"],
+        },
+    },
+    {
+        "name": "rk_ground",
+        "description": "Deterministic anti-hallucination verifier for code imports/kwargs, cited paths/claims, and CLI flags.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "action": {
+                    "type": "string",
+                    "enum": ["check_code", "check_claim", "check_cli"],
+                },
+                "files": {"type": "array", "items": {"type": "string"}},
+                "use_diff": {"type": "boolean"},
+                "strict_deps": {"type": "boolean"},
+                "text": {"type": "string"},
+                "require_receipt": {"type": "boolean"},
+                "command": {"type": "string"},
             },
             "required": ["action"],
         },
@@ -167,97 +179,20 @@ def _call_rk_preflight(args: dict[str, Any], ws: Path) -> tuple[str, bool]:
     if not query:
         return json.dumps({"error": "query is required"}), True
     rk_router = _load_sibling("rk_router")
-    manifest_path = ws / ".rk" / "capabilities.manifest.json"
-    rk_router._maybe_preflight(ws, manifest_path, "workspace", False)
-    manifest = json.loads(manifest_path.read_text(encoding="utf-8")) if manifest_path.is_file() else {}
+    manifest = rk_router._maybe_preflight(ws, "workspace")
     decision = rk_router.route(
         query,
         manifest,
         workspace=ws,
-        model_vision=str(args.get("model_vision") or "auto"),
-        agent_feedback=args.get("agent_feedback"),
-        agent_surface=str(args.get("agent_surface") or "auto"),
+        budget=int(args.get("budget") or 700),
     )
     compact = rk_router._compact_cli_view(query, decision)
     return json.dumps(compact, separators=(",", ":"), ensure_ascii=False), False
 
 
-def _call_rk_see(args: dict[str, Any], ws: Path) -> tuple[str, bool]:
-    mode = str(args.get("mode") or "").strip()
-    target = str(args.get("target") or "").strip()
-    detail = str(args.get("detail") or "foveal")
-    find_q = args.get("find")
-    brief = bool(args.get("brief", True))
-    actions = args.get("actions")
-    act_json = json.dumps(actions) if isinstance(actions, list) else None
-
-    if mode in ("web", "image", "video") and not target:
-        return json.dumps({"error": f"target is required for mode={mode}"}), True
-    err = _validate_target(ws, target, allow_urls=(mode == "web"))
-    if err:
-        return json.dumps({"error": err}), True
-
-    rk_vis = _load_sibling("rk_vision")
-    if mode == "probe":
-        res = rk_vis.probe_capabilities()
-        return json.dumps(res, separators=(",", ":"), ensure_ascii=False), False
-    if mode == "web":
-        res = rk_vis.perceive_web(
-            ws,
-            target,
-            detail=detail,
-            actions_json=act_json,
-            responsive=bool(args.get("responsive", False)),
-            find_query=str(find_q) if find_q else None,
-            motion_ms=int(args.get("motion_ms") or 0),
-            explore=bool(args.get("explore", False)),
-        )
-        h0 = str((res.get("fix_hints") or [""])[0] or res.get("error") or "")
-        rk_vis._write_verify_receipt(ws, "web", target, bool(res.get("passed")), summary=h0)
-    elif mode == "image":
-        res = rk_vis.perceive_image(
-            ws, target, detail=detail, find_query=str(find_q) if find_q else None
-        )
-        h0 = str((res.get("fix_hints") or [""])[0] or res.get("error") or "")
-        rk_vis._write_verify_receipt(ws, "image", target, bool(res.get("passed")), summary=h0)
-    elif mode == "video":
-        at_sec = float(args["at_sec"]) if args.get("at_sec") is not None else None
-        res = rk_vis.perceive_video(
-            ws,
-            target,
-            detail=detail,
-            find_query=str(find_q) if find_q else None,
-            at_sec=at_sec,
-        )
-        h0 = str((res.get("fix_hints") or [""])[0] or res.get("error") or "")
-        rk_vis._write_verify_receipt(ws, "video", target, bool(res.get("passed")), summary=h0)
-    elif mode == "live":
-        res = rk_vis.read_live_vision(
-            ws,
-            find_query=str(find_q) if find_q else None,
-            stop_watcher=False,
-            act_json=act_json,
-        )
-    elif mode == "desktop":
-        wt = args.get("window_title")
-        res = rk_vis.perceive_desktop(
-            ws,
-            window_title=str(wt) if wt else None,
-            detail=detail,
-            approve_desktop=bool(args.get("approve_desktop", False)),
-            find_query=str(find_q) if find_q else None,
-        )
-    else:
-        return json.dumps({"error": f"Unsupported mode: {mode}"}), True
-
-    out_txt = rk_vis.brief_vision_report(res) if brief else json.dumps(res, separators=(",", ":"), ensure_ascii=False)
-    return out_txt, False
-
-
 def _call_rk_verify(args: dict[str, Any], ws: Path) -> tuple[str, bool]:
     domain = str(args.get("domain") or "code")
     target = str(args.get("target") or ".")
-    live = bool(args.get("live", False))
     brief = bool(args.get("brief", True))
 
     err = _validate_target(ws, target, allow_urls=False)
@@ -269,22 +204,9 @@ def _call_rk_verify(args: dict[str, Any], ws: Path) -> tuple[str, bool]:
     if domain == "code":
         res = rk_ver.verify_code(ws, target, mutate=bool(args.get("mutate", False)))
     elif domain == "ui":
-        res = rk_ver.verify_ui(ws, target, live=live)
-    elif domain == "game":
-        res = rk_ver.verify_game(ws, target)
-    elif domain == "video":
-        res = rk_ver.verify_video(ws, target)
-    elif domain == "data":
-        res = rk_ver.verify_data(ws, target)
-    elif domain == "writing":
-        res = rk_ver.verify_writing(ws, target)
+        res = rk_ver.verify_ui(ws, target)
     elif domain == "critical":
-        res = {
-            "domain": "critical",
-            "passed": True,
-            "requires_human_or_evaluator_signoff": True,
-            "note": "Enforce --dry-run and explicit human approval before irreversible actions.",
-        }
+        res = rk_ver.verify_critical(ws, target)
     else:
         return json.dumps({"error": f"Unknown domain: {domain}"}), True
 
@@ -295,6 +217,7 @@ def _call_rk_verify(args: dict[str, Any], ws: Path) -> tuple[str, bool]:
         "domain": domain,
         "target": target,
         "passed": bool(res.get("passed")),
+        "ts_epoch": round(time.time(), 3),
         "workspace_fingerprint": rk_gate.compute_workspace_fingerprint(ws),
         "verified_at_utc": dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
     }
@@ -336,6 +259,76 @@ def _call_rk_state(args: dict[str, Any], ws: Path) -> tuple[str, bool]:
     return out, is_err
 
 
+def _call_rk_context(args: dict[str, Any], ws: Path) -> tuple[str, bool]:
+    rk_ctx = _load_sibling("rk_context")
+    action = str(args.get("action") or "map").strip()
+    if action == "map":
+        res = rk_ctx.repo_map(
+            ws,
+            query=str(args.get("query") or ""),
+            budget_tokens=int(args.get("budget_tokens") or 1200),
+        )
+        return json.dumps(res, separators=(",", ":"), ensure_ascii=False), False
+    if action == "slice":
+        raw_specs = args.get("specs")
+        specs = [str(s) for s in raw_specs] if isinstance(raw_specs, list) else []
+        if not specs:
+            return json.dumps({"error": "specs list is required for action=slice"}), True
+        res = rk_ctx.slice_targets(ws, specs)
+        return (
+            json.dumps(res, separators=(",", ":"), ensure_ascii=False),
+            res.get("status") == "FAIL",
+        )
+    if action == "symbol":
+        name = str(args.get("name") or "").strip()
+        if not name:
+            return json.dumps({"error": "name is required for action=symbol"}), True
+        res = rk_ctx.find_symbol(ws, name, kind=str(args.get("kind") or "all"))
+        return json.dumps(res, separators=(",", ":"), ensure_ascii=False), False
+    if action == "deps":
+        res = rk_ctx.list_deps(ws)
+        return json.dumps(res, separators=(",", ":"), ensure_ascii=False), False
+    if action == "changed":
+        res = rk_ctx.changed_context(ws, budget_tokens=int(args.get("budget_tokens") or 1200))
+        return json.dumps(res, separators=(",", ":"), ensure_ascii=False), False
+    return json.dumps({"error": f"Unsupported action: {action}"}), True
+
+
+def _call_rk_ground(args: dict[str, Any], ws: Path) -> tuple[str, bool]:
+    rk_grd = _load_sibling("rk_ground")
+    action = str(args.get("action") or "check_code").strip()
+    if action == "check_code":
+        raw_files = args.get("files")
+        files = [str(f) for f in raw_files] if isinstance(raw_files, list) else None
+        res = rk_grd.check_code(
+            ws,
+            files=files,
+            use_diff=bool(args.get("use_diff", False)),
+            strict_deps=bool(args.get("strict_deps", False)),
+        )
+        return (
+            json.dumps(res, separators=(",", ":"), ensure_ascii=False),
+            res.get("status") != "PASS",
+        )
+    if action == "check_claim":
+        txt = str(args.get("text") or "")
+        res = rk_grd.check_claim(
+            ws, txt, require_receipt=bool(args.get("require_receipt", False))
+        )
+        return (
+            json.dumps(res, separators=(",", ":"), ensure_ascii=False),
+            res.get("status") != "PASS",
+        )
+    if action == "check_cli":
+        cmd = str(args.get("command") or "")
+        res = rk_grd.check_cli(ws, cmd)
+        return (
+            json.dumps(res, separators=(",", ":"), ensure_ascii=False),
+            res.get("status") != "PASS",
+        )
+    return json.dumps({"error": f"Unsupported action: {action}"}), True
+
+
 def handle_jsonrpc_message(msg: dict[str, Any], ws: Path) -> dict[str, Any] | None:
     req_id = msg.get("id")
     method = str(msg.get("method") or "")
@@ -352,7 +345,7 @@ def handle_jsonrpc_message(msg: dict[str, Any], ws: Path) -> dict[str, Any] | No
             "result": {
                 "protocolVersion": "2024-11-05",
                 "capabilities": {"tools": {}},
-                "serverInfo": {"name": "reliability-kernel", "version": "0.1.0"},
+                "serverInfo": {"name": "reliability-kernel", "version": "1.0.0"},
             },
         }
     if method == "ping":
@@ -366,12 +359,14 @@ def handle_jsonrpc_message(msg: dict[str, Any], ws: Path) -> dict[str, Any] | No
         try:
             if tname == "rk_preflight":
                 txt, is_err = _call_rk_preflight(targs, ws)
-            elif tname == "rk_see":
-                txt, is_err = _call_rk_see(targs, ws)
             elif tname == "rk_verify":
                 txt, is_err = _call_rk_verify(targs, ws)
             elif tname == "rk_state":
                 txt, is_err = _call_rk_state(targs, ws)
+            elif tname == "rk_context":
+                txt, is_err = _call_rk_context(targs, ws)
+            elif tname == "rk_ground":
+                txt, is_err = _call_rk_ground(targs, ws)
             else:
                 return {
                     "jsonrpc": "2.0",
@@ -445,7 +440,7 @@ def main() -> int:
     for s in (sys.stdout, sys.stderr):
         if isinstance(s, io.TextIOWrapper):
             s.reconfigure(encoding="utf-8", errors="replace")
-    parser = argparse.ArgumentParser(description="reliability-kernel stdio MCP server v0.1")
+    parser = argparse.ArgumentParser(description="reliability-kernel stdio MCP server v1.0.0")
     parser.add_argument("--workspace", default=os.getcwd())
     args = parser.parse_args()
     ws = Path(args.workspace).resolve()

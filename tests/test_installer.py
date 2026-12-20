@@ -75,13 +75,13 @@ def test_v01_installer_hook_merge_clean_uninstall_and_global_parity(tmp_path: Pa
     assert "echo user-oh" in oh_cmds
     assert any("rk_gate.py" in c for c in oh_cmds)
 
-    # 2. install.py --uninstall cleans live_vision*, ab_benchmark_report.json, and .agents/.rk/
+    # 2. install.py --uninstall cleans runtime state, telemetry, ab_benchmark_report.json, and .agents/.rk/
     (proj / ".rk").mkdir(exist_ok=True)
     for orphan in (
-        "live_vision.json",
-        "live_vision.stop",
-        "live_vision.cmd.json",
-        "live_vision.reply.json",
+        "symbol_index.json",
+        "cost_telemetry.json",
+        "session_pulse.json",
+        "pending_alert.json",
         "ab_benchmark_report.json",
     ):
         (proj / ".rk" / orphan).write_text("{}", encoding="utf-8")

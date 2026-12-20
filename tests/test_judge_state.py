@@ -203,9 +203,8 @@ def test_v01_judge_detects_all_6_pillar_defects_with_exact_fix_hints(
         newline="\n",
     )
 
-    # Pillar 6: malformed JSON, corrupt PNG magic header, unbalanced HTML script
+    # Pillar 2 extras: malformed JSON & unbalanced HTML script
     (ws / "broken.json").write_text("{bad json", encoding="utf-8", newline="\n")
-    (ws / "docs" / "assets" / "banner.png").write_bytes(b"NOTAPNG" + b"\x00" * 150)
     (ws / "index.html").write_text("<html><script>console.log(1)</html>", encoding="utf-8", newline="\n")
 
     report = rk_judge.judge_workspace(ws, mode="fast", strict_10=True)
@@ -229,9 +228,8 @@ def test_v01_judge_detects_all_6_pillar_defects_with_exact_fix_hints(
         "REQ-PENDING",
         "DOC-BROKEN-LINKS",
         "DOC-HOOK-MISSING-SCRIPT",
-        "CRAFT-BAD-JSON",
-        "CRAFT-CORRUPT-MEDIA",
-        "CRAFT-BAD-HTML",
+        "CODE-BAD-JSON",
+        "CODE-BAD-HTML",
     }
     assert expected_ids <= found_ids, (expected_ids - found_ids, found_ids)
     assert len(report["fix_hints"]) >= 6
@@ -303,7 +301,6 @@ def test_v01_judge_live_repo_invariants_at_ten() -> None:
         "code_quality",
         "tests_and_verification",
         "docs_and_contracts",
-        "platform_and_media_craft",
     ):
         assert report["pillar_scores"][pillar] == 10.0, (pillar, report["defects"])
     non_transient_req_defects = [

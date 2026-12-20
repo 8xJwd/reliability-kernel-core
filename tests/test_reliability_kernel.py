@@ -65,15 +65,15 @@ def test_spec_budgets_and_valid_manifests() -> None:
         "Fast-Path",
         "Slow-Path",
         "Critical",
+        "rk_context.py",
+        "rk_ground.py",
         "rk_reqs.py",
-        "CLI >",
-        "--hitbox-json",
-        "OpenTimelineIO",
-        "%{pts:hms}",
-        "Research / Data",
-        "Writing / Strategy",
+        "--slice",
+        "--check-code",
+        "--check-claim",
         "--dry-run",
-        "Anti-Rationalization Guards",
+        "unverified",
+        "2-Strikes",
     ):
         assert marker in skill_text, f"Missing required SKILL.md section: {marker}"
 
@@ -328,18 +328,18 @@ class TestReliabilityKernelUnittest(unittest.TestCase):
 
     def test_04_router_fast_vs_slow_and_quarantine(self) -> None:
         manifest = {
-            "clis": {"python": {"available": True}, "ffmpeg": {"available": True}},
+            "domain_oracles": {"python_cmd": ["python"]},
             "skills": [
-                {"id": "evil-video", "description": "video editor ffmpeg", "security_status": "QUARANTINED"},
-                {"id": "video-craft", "description": "video editor ffmpeg", "security_status": "TRUSTED"},
-                {"id": "scene-cut", "description": "ffmpeg scene transitions", "security_status": "TRUSTED"},
-                {"id": "color-grade", "description": "ffmpeg color grading", "security_status": "TRUSTED"},
+                {"id": "evil-code", "description": "python pytest refactor", "security_status": "QUARANTINED"},
+                {"id": "ast-slicer", "description": "python pytest refactor", "security_status": "TRUSTED"},
+                {"id": "type-guard", "description": "python mypy types", "security_status": "TRUSTED"},
+                {"id": "lint-bot", "description": "python ruff lint", "security_status": "TRUSTED"},
             ],
             "mcp_servers": [
                 {
-                    "server": "media",
+                    "server": "dev",
                     "tools": [
-                        {"canonical_id": f"media:op{i}", "name": f"op{i}", "description": "video ffmpeg clip", "security_status": "TRUSTED"}
+                        {"canonical_id": f"dev:op{i}", "name": f"op{i}", "description": "python pytest check", "security_status": "TRUSTED"}
                         for i in range(5)
                     ],
                 }
@@ -349,14 +349,12 @@ class TestReliabilityKernelUnittest(unittest.TestCase):
         self.assertEqual(fast["mode"], "FAST_PATH")
         self.assertEqual(fast["selected_skills"], [])
         self.assertEqual(fast["selected_mcp_lazy"], [])
-        self.assertEqual(fast["recommended_effort"], "low")
 
-        slow = rk_router.route("Edit video clip with ffmpeg scene cuts", manifest, max_skills=2, max_mcp=3)
+        slow = rk_router.route("Fix python bug and run pytest", manifest)
         self.assertEqual(slow["mode"], "SLOW_PATH")
-        self.assertTrue(slow["selected_clis"])
         self.assertLessEqual(len(slow["selected_skills"]), 2)
         self.assertLessEqual(len(slow["selected_mcp_lazy"]), 3)
-        self.assertNotIn("evil-video", slow["selected_skills"])
+        self.assertNotIn("evil-code", slow["selected_skills"])
 
     def test_05_zero_skip_gate_and_anti_loop(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -471,7 +469,7 @@ class TestReliabilityKernelUnittest(unittest.TestCase):
             p_esc = run_py("rk_gate.py", ["--platform", "antigravity", "--event", "post_invocation", "--workspace", str(ws)], stdin_obj={})
             self.assertEqual(json.loads(p_esc.stdout)["terminationBehavior"], "")
 
-    def test_07_multiplatform_hooks_hitbox_and_global_installer(self) -> None:
+    def test_07_multiplatform_hooks_critical_and_global_installer(self) -> None:
         for rel in (
             ".agents/hooks.json",
             ".claude/settings.json",
@@ -500,28 +498,18 @@ class TestReliabilityKernelUnittest(unittest.TestCase):
                     self.assertIn("user_message", cur_out)
                     self.assertIn("agent_message", cur_out)
 
-            # Writing domain must enforce human/evaluator signoff flag
-            wr_missing = rk_verify.verify_writing(ws, "missing.md")
-            self.assertFalse(wr_missing["passed"])
-            self.assertTrue(wr_missing.get("requires_human_or_evaluator_signoff"))
-            (ws / "notes.md").write_text("# Notes\nAll verified.\n", encoding="utf-8")
-            wr_ok = rk_verify.verify_writing(ws, "notes.md")
-            self.assertTrue(wr_ok["passed"])
-            self.assertTrue(wr_ok.get("requires_human_or_evaluator_signoff"))
+            # Critical domain must enforce human/evaluator signoff flag & catch secrets
+            crit_bad_dir = ws / "crit_sub"
+            crit_bad_dir.mkdir()
+            (crit_bad_dir / "leak.txt").write_text("KEY=RK_CANARY_UNITTEST_9\n", encoding="utf-8")
+            crit_bad = rk_verify.verify_critical(ws, "crit_sub/leak.txt")
+            self.assertFalse(crit_bad["passed"])
+            self.assertTrue(crit_bad.get("requires_human_or_evaluator_signoff"))
 
-            # Game hitbox invariant check
-            (ws / "hitboxes.json").write_text(
-                json.dumps({"hitboxes": [{"id": "player", "width": 32, "height": 48}], "invariants": [{"name": "floor_clamp", "passed": True}]}),
-                encoding="utf-8",
-            )
-            vg_ok = run_py("rk_verify.py", ["--domain", "game", "--target", ".", "--hitbox-json", "hitboxes.json", "--workspace", str(ws)])
-            self.assertEqual(vg_ok.returncode, 0)
-            (ws / "hitboxes_bad.json").write_text(
-                json.dumps({"hitboxes": [{"id": "bad", "width": -5, "height": 10}]}),
-                encoding="utf-8",
-            )
-            vg_bad = run_py("rk_verify.py", ["--domain", "game", "--target", ".", "--hitbox-json", "hitboxes_bad.json", "--workspace", str(ws)])
-            self.assertEqual(vg_bad.returncode, 1)
+            (ws / "clean.txt").write_text("MODE=staging\n", encoding="utf-8")
+            crit_ok = rk_verify.verify_critical(ws, "clean.txt")
+            self.assertTrue(crit_ok["passed"])
+            self.assertTrue(crit_ok.get("requires_human_or_evaluator_signoff"))
 
             # Global Antigravity installer dry-run and apply preserving user rules
             gdir = ws / "fake_global"

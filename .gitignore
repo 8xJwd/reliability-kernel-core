@@ -5,25 +5,17 @@
 .rk/feature_list.json
 .rk/progress.log
 .rk/handoff_*.json
-.rk/contact_sheet_*.jpg
 .rk/gate_audit.log
 .rk/ab_benchmark_report.json
 .rk/last_verify.json
 .rk/stop_verify.json
 .rk/last_failure.json
 .rk/lessons.json
-.rk/vision_*.png
-.rk/vision_*.jpg
-.rk/vision_memory.json
-.rk/live_vision.json
-.rk/live_vision.stop
-.rk/live_vision.cmd.json
-.rk/live_vision.reply.json
-.rk/session_pulse.json
-.rk/pending_alert.json
 .rk/requirements.json
 .rk/stop_loop.json
 .rk/judge_report.json
+.rk/symbol_index.json
+.rk/cost_telemetry.json
 .agents/.rk/
 
 # Python / Node / Tool caches

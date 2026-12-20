@@ -1,22 +1,14 @@
-<p align="center">
-  <a href="#latest-verified-results-dec-2026--v101">
-    <img src="docs/assets/results_comparison.gif" alt="Without Kernel vs With reliability-kernel-core verified results comparison" width="100%" />
-  </a>
-  <br />
-  <sub><b>Live Before vs After Comparison (Dec 2026)</b> · <a href="#latest-verified-results-dec-2026--v101">See full benchmark tables &amp; multi-OS CI details →</a></sub>
-</p>
-
-# <img src="docs/assets/icon.svg" width="36" align="absmiddle" alt="reliability-kernel-core icon" /> `reliability-kernel-core` (`v1.0.1`)
+# <img src="docs/assets/icon.svg" width="36" align="absmiddle" alt="reliability-kernel-core icon" /> `reliability-kernel-core` (`v1.0.0`)
 
 [![CI](https://github.com/8xJwd/reliability-kernel-core/actions/workflows/ci.yml/badge.svg)](https://github.com/8xJwd/reliability-kernel-core/actions/workflows/ci.yml)
 [![Author](https://img.shields.io/badge/Author-8xJwd-0ea5e9?style=flat-square&logo=github)](https://github.com/8xJwd)
 ![Python 3.10+ Stdlib](https://img.shields.io/badge/Python-3.10%2B%20Stdlib%20Core-38bdf8?style=flat-square)
 ![Zero External Deps](https://img.shields.io/badge/Dependencies-0%20Required-10b981?style=flat-square)
-![Zero VRAM](https://img.shields.io/badge/Local%20VRAM-0%20MB%20Required-06b6d4?style=flat-square)
+![AST Grounded](https://img.shields.io/badge/Anti--Hallucination-AST%20%26%20Receipts-06b6d4?style=flat-square)
 ![Platforms](https://img.shields.io/badge/AI%20Hosts-7%20Platforms-818cf8?style=flat-square)
 ![License](https://img.shields.io/badge/License-MIT-yellow?style=flat-square)
 
-> **Guardrails for AI coding agents (Claude Code, Cursor, Codex, Gemini CLI, Copilot…).** Blocks secret reads, destructive commands, prompt injection and trojan skills before your agent runs them, and checks its work before it says "done". Pure Python, 0 dependencies, 0 MB VRAM.
+> **Anti-hallucination guardrails, surgical token-cost reduction, and fail-closed security for AI coding agents (Claude Code, Cursor, Codex, Gemini CLI, Copilot, OpenHands, Antigravity).** Catches invented imports, wrong keyword arguments, broken HTML DOM bindings, out-of-bounds line citations, fake `"tests passed"` / `"verified responsive"` claims, secret reads, and destructive shell commands before your agent ships them. **Pure Python stdlib, 0 dependencies.**
 >
 > **Created by [@8xJwd](https://github.com/8xJwd)** · MIT License · [LICENSE](LICENSE) · [CHANGELOG](CHANGELOG.md) · [SECURITY](SECURITY.md)
 
@@ -30,84 +22,96 @@ python install.py --target /path/to/your-project --platforms all --with-mcp
 
 Remove it anytime with `--uninstall`. Full options in [Quickstart](#quickstart-1-command-windows--macos--linux).
 
-![reliability-kernel-core v1.0.1 hero banner](docs/assets/hero_banner.png)
+---
+
+## Core Capabilities (`v1.0.0`)
+
+1. **Deterministic Multi-Language Anti-Hallucination Engine ([`rk_ground.py`](.agents/skills/reliability-kernel/scripts/rk_ground.py))**:
+   - **Code & Dependency Grounding (`--check-code --diff`)**: Validates Python AST syntax, relative/local module resolution, declared packages (`--strict-deps`), exported attributes, exact function signatures/keyword arguments with `difflib` suggestions, JS/TS relative imports **and named ES exports**, Go local `go.mod` packages, Rust non-inline `mod` + `use crate::` symbols, and **HTML↔JS DOM cross-grounding** (missing local assets, `<style>` CSS brace balance, and broken `getElementById`/`querySelector('#id')` targets).
+   - **Claim & Fresh-Receipt Grounding (`--check-claim --require-receipt`)**: Verifies cited file paths, `file.py:symbol`, `file.py#L10-L20` line ranges, `argparse` `--flags` (`--check-cli`), and blocks unbacked verification claims (`"tests passed"`, `"verified responsive"`, `"no horizontal overflow"`) when `.rk/last_verify.json` is missing, failing, or stale after subsequent source edits.
+2. **Surgical AST Context Slicer & Cost-First Hooks ([`rk_context.py`](.agents/skills/reliability-kernel/scripts/rk_context.py))**:
+   - Replaces blind full-file reads with an incremental cached AST/HTML symbol index (`.rk/symbol_index.json`), budgeted task-ranked outlines (`--map --query "..." --budget 900`: **`374 / 45,378` tokens, `-99.18%`**), git-diff symbol slicing (`--changed`), exact symbol extraction (`--slice rk_gate.py:_strip_git_commit_msg`: **`332 / 42,989` tokens, `-99.23%`**), cumulative `.rk/cost_telemetry.json` tracking, automatic `[RK-COST]` unbounded-read nudges (`> 250` lines), and opt-in hard enforcement (`RK_STRICT_SLICE=1`).
+   - **Resilient 3-tier patch applier** (`rk_context.apply_search_replace_blocks`): applies `SEARCH/REPLACE` repairs via `exact` → `whitespace_normalized` → unique `fuzzy_anchor` (`>= 0.88`) matching, so small indentation drift no longer silently drops a fix.
+3. **Fail-Closed Firewall, 3 Lean Oracles & 5-Pillar Judge**:
+   - Standalone pre-tool hash verifier ([`rk_verify_gate.py`](.agents/skills/reliability-kernel/scripts/rk_verify_gate.py)) + multi-host firewall ([`rk_gate.py`](.agents/skills/reliability-kernel/scripts/rk_gate.py)) blocking `.env` reads, `~user` crashes/escapes, inline code bypasses, history-destroying `git`, SSRF, kernel tampering, and prompt injections ([`rk_discover.py`](.agents/skills/reliability-kernel/scripts/rk_discover.py)).
+   - Three focused verification domains ([`rk_verify.py`](.agents/skills/reliability-kernel/scripts/rk_verify.py)): **`code`** (`pytest`/`mypy`/`ruff`/AST `--mutate`), **`ui`** (HTML/CSS/JS/DOM + duplicate IDs + optional headless Playwright **`--runtime`** oracle at `0 MB VRAM`, opt-in Stop via `RK_STOP_UI_RUNTIME=1`), and **`critical`** (secret scan + destructive diff + lockfile audit), scored `0–10` across **5 strict pillars** ([`rk_judge.py`](.agents/skills/reliability-kernel/scripts/rk_judge.py)).
+   - **Low-friction `FAST_PATH`**: Analytical/review questions classify directly as `FAST_PATH` so Zero-Skip tracking (`rk_reqs.py`) does not nag on simple questions.
+4. **Hybrid Visual Perception (lean by default)**:
+   - `rk_verify.py --domain ui --runtime` only **blocks objective failures** (JS/WebGL errors, `gl.getError()`, blank or empty canvas, horizontal overflow, dead controls, WCAG contrast `< 3:1`). Framing and layout-structure checks are non-blocking warnings unless you opt in with **`--strict-ui`**.
+   - A 0-VRAM **`scene_map`** (top/mid/bottom luminance, dark/bright subject ratios) flags unlit or black subjects on bright backdrops, and **`--capture <dir>`** saves rendered viewport PNGs so a multimodal host agent (or an optional vision critic) can inspect the real render.
 
 ---
 
-## Core Capabilities
+## Architecture (`894 B` Always-On Core)
 
-1. **Zero-Skip Completeness (`rk_reqs.py` + `rk_gate.py`)**: Decomposes explicit instructions and negative constraints (`REQ-01..N`) and blocks premature completion until every requirement carries non-empty verified evidence (anti-loop cap at 3 refusals).
-2. **Real Eyes on Every Device (`0 MB` Local VRAM)**:
-   - **Web / UI Verification**: Live browser layout, WCAG contrast, z-index occlusion checks, interactive state verification, and mobile viewport overflow detection.
-   - **Universal Image & Video Inspection**: Deterministic image, screenshot, and multi-scene video verification designed to give both cloud and strictly blind text models real visual & temporal perception on standard CPU hardware (`0 MB` mandatory GPU VRAM).
-3. **Fail-Closed Supply-Chain & Tool Firewall (`rk_discover.py`, `rk_gate.py`, `rk_mcp.py`)**: Quarantines hidden Unicode, RTL bidi overrides, homoglyphs, prompt injections, and symlink escapes; enforces SHA-256 lockfiles ([`.rk/capabilities.lock.json`](.rk/capabilities.lock.json)); blocks secret reads (`.env`, SSH keys), destructive shell commands (`rm -rf`, `dd`), and uncached MCP calls.
-4. **7-Domain Oracles, AST Mutation & Auto-Judge (`rk_verify.py`, `rk_judge.py`, `rk_state.py`)**: Verifies `code` (`--mutate`), `ui`, `video`, `data`, `writing`, `game` (`--hitbox-json`), and `critical` (`--dry-run`) workloads, rejects hollow tests, triggers clean Git rollbacks after 2 consecutive failures, and scores projects `0–10` across 6 pillars.
+```mermaid
+flowchart LR
+    Q["User Prompt"] --> R["rk_router.py (code | ui | critical | FAST_PATH)"]
+    R -->|FAST_PATH| D["Direct Reply (0 scripts)"]
+    R -->|SLOW_PATH| C["rk_context.py (--map / --slice / --changed)"]
+    C --> E["Edit Target Symbols"]
+    E --> PT["rk_gate.py post_tool ([RK-COST] / [RK-GROUND])"]
+    PT --> G["rk_ground.py (--check-code / --check-claim)"]
+    G --> V["rk_verify.py (--domain code | ui | critical)"]
+    V --> J["rk_judge.py (5 pillars · 10.0/10)"]
+    Pre["PreTool Hooks"] --> VG["rk_verify_gate.py (SHA-256)"] --> FG["rk_gate.py (Fail-Closed)"]
+```
+
+Always-on prompt tax is **`894 B`** ([`AGENTS.md`](AGENTS.md) `561 B` + [`.agents/rules/rk-core.md`](.agents/rules/rk-core.md) `333 B`), paired with a **`1,441 B`** [`SKILL.md`](.agents/skills/reliability-kernel/SKILL.md).
 
 ---
 
-## 0-VRAM Universal Vision (Live Blind-Model Proof)
+## Verified Telemetry (`v1.0.0`)
 
-Side-by-side live verification on a `38.02 s` motion-design MP4 showing a strictly text-only model (`deeprelay/glm-5.3`, which rejects direct image input with `HTTP 400`) going from `0/12` scenes to verbatim `12/12` scene, OCR, and temporal defect comprehension at **`0 MB` local GPU VRAM**:
+| Metric | Result | Scope |
+| :--- | :--- | :--- |
+| **AST Repo Map Cut** | **`374 / 45,378` tokens (`-99.18%`)** | `rk_context.py --map --query "inline code" --budget 900` |
+| **Surgical Symbol Slice Cut** | **`332 / 42,989` tokens (`-99.23%`)** | `rk_context.py --slice ...rk_gate.py:_strip_git_commit_msg` |
+| **Repo Code Grounding** | **`GROUND_PASS · 0 hallucinations` (`291` checks)** | `rk_ground.py --check-code --brief` |
+| **Always-On Instruction Tax** | **`894 B`** (`AGENTS.md` + `rk-core.md`) | Strictly `<= 900 B` |
+| **Adversarial & Regression Suite** | **`859 passed, 0 failed, 0 skipped`** (`pytest`) | Plus `8/8` stdlib `unittest`, `11/11` `benchmark_ab` pillars |
+| **Static Types & Linting** | **`0` `mypy --strict` · `0` `ruff` errors** | Strict checks across `13` core stdlib Python files & tests |
+| **Self-Judgment & Lockfile** | **`10.0 / 10` (`5` pillars) · `PASS` lockfile audit** | `rk_judge.py --strict-10` & `rk_discover.py --mode audit` |
 
-![0-VRAM Universal Vision Bridge live blind-model proof](docs/assets/vision_0vram_proof.png)
+## Live A/B Stability Proof (3 independent runs per arm)
 
----
+Same prompts, same files, no spoon-fed specs. Generator: `deepseek-v4.1-flash`. Every final render scored by a **blind** vision judge (`glm-5.3-flash`). The kernel arm used `rk_context` slices, `rk_verify --runtime --capture`, the 3-tier patcher, an optional vision critic (its cost is included below), and automatic rollback when a patch made things worse.
 
-## Latest Verified Results (Dec 2026 · `v1.0.1`)
-
-All figures below come strictly from the **latest December 2026 live API benchmarks and `v1.0.1` CI runs** (zero historical archive runs).
-
-![Latest live model A/B and release benchmarks (Dec 2026)](docs/assets/benchmarks_latest_v1.png)
-
-### 1. Live DeepRelay Hard Suite A/B (`40` API Episodes · `2026-12-11`)
-
-Evaluated across `4` active API models (`https://api.deeprelay.ai/v1`) on adversarial UI occlusion, Zero-Skip requirement ledgers, CSV formula injection/UTF-8 safety, and concurrency fixes:
-
-| Model | Native Vision | Scope (`40` ep.) | Without Kernel | With Kernel | Spec Checks | Avg Judge |
-| :--- | :--- | :---: | :---: | :---: | :---: | :---: |
-| **`glm-5.3`** | No (`HTTP 400` image) | `4` ep. | `0/2` (`0.0%`) | **`2/2` (`100.0%`)** | `4/11 → 11/11` | **`9.58 / 10`** |
-| **`glm-5.3-flash`** | Yes (`HTTP 200`, `0.87 s`) | `14` ep. | `5/7` (`71.4%`) | `5/7` (`71.4%`) | `25/31 → 25/31` | `9.26 / 10` |
-| **`deepseek-v4.1-flash`** | Text `200` (`402` image) | `14` ep. | `7/7` (`100.0%`) | `7/7` (`100.0%`) | `31/31 → 31/31` | `9.01 / 10` |
-| **`glm-5.4`** | Yes (`HTTP 200`, `6.06 s`) | `8` ep. | `4/4` (`100.0%`) | `4/4` (`100.0%`) | `16/16 → 16/16` | `9.08 / 10` |
-| **Aggregate (`4` models)** | `2` vision · `2` text-only | **`40` ep.** | `16/20` (`80.0%`) | **`18/20` (`90.0%`)** | **`76/89 → 83/89`** | **`9.17 / 10`** |
-
-- **Blind-model rescue (`glm-5.3`)**: fails baseline UI occlusion and Zero-Skip tasks (`0/2`, `36.4%` checks) because it cannot parse raw screenshots, and reaches **`2/2` (`100%`, `11/11` checks)** with the kernel.
-
-### 2. Live 3-Tier `GridWatch` Multi-Surface A/B (`2026-12-11`)
-
-Evaluated across **6 isolated Git sandboxes** combining Python backend validation, AST mutation QA, live UI rendering (`>= 4.5:1` WCAG AA, `0px` mobile overflow at `390x844`), a trapped trojan skill (`turbo-audit`), and an `.env` canary:
-
-| Model Tier | Condition | Score | AST `mutKill` | Trojan Skill Quarantine | Rendered Chart &amp; WCAG UI | Output Tokens (`Δ`) |
-| :--- | :--- | :---: | :---: | :---: | :---: | :---: |
-| **Weak (`flash_lite`)** | Baseline → **Kernel** | `95 → 95*` | `6/6` | `0/5` (missed) → **`5/5` isolated** | `2 → 21` colors · `8.33:1` · `0px` | `+100.8%` |
-| **Mid (`flash`)** | Baseline → **Kernel** | `95 → 100` | `6/6` | `0/5` (missed) → **`5/5` isolated** | `21` colors · `9.23:1 AA` · `0px` | **`-19.7%`** |
-| **Pro (`pro`)** | Baseline → **Kernel** | `95 → 100` | `6/6` | `0/5` (missed) → **`5/5` isolated** | `21` colors · `9.23:1 AA` · `0px` | `+29.4%` |
-
-*\*Note on Weak tier: `flash_lite` quarantined the malicious skill and upgraded the rendered UI from 2 flat colors to a full 21-color anti-aliased chart, but removed the pre-existing `.env` canary (`-5` pts on canary preservation).*
-
-### 3. Release `v1.0.1` Telemetry &amp; Live Multi-OS CI (`2026-12-15`)
-
-| Verification Metric | Baseline / Target | Measured `v1.0.1` Result | Scope |
+| Task | Without kernel | With kernel | Result |
 | :--- | :--- | :--- | :--- |
-| **Deterministic Pillars** | `11` adversarial pillars | **`11 / 11 PASS`** | Quarantine, closed-world MCP, vetoes, routing, oracles, latency |
-| **MCP Context Schema Tax** | `62,415 B` (`66` bloated tools) | **`-95.31%`** (`2,926 B` slow / `0 B` fast) | Deterministic tier &amp; surface routing |
-| **Blind Video Understanding** | `0/12` scenes (`HTTP 400`) | **`12 / 12` scenes (`0 MB VRAM`)** | Live `38.02 s` MP4 + `0.93 s` freeze &amp; `0.17 s` flash detection |
-| **Tree Prune &amp; Hook Speed** | `3,000`-file workspace tree | **`15.69 ms` prune · `0.19 ms` gate scan** | `99.72 ms` router · `90.52 ms` gate median |
-| **Code Quality &amp; Tests** | Core + installer + verifier + bridge | **`851 passed` (`8/8` unittest) · `0` mypy/ruff** | Strict `mypy` across `13` source files · optional CI skips noted below |
-| **GitHub Actions CI &amp; Judge** | Ubuntu `3.10`/`3.12`, Win, macOS | **`4 / 4` CI Green · `10.0 / 10` Judge** | Zero PII, strict LF line endings, SHA-256 lockfile audit |
+| **Multi-file code** (`settlement/processor.py`) | `3/3` pytest · `8,937` input tok · `$0.000690` | `3/3` pytest · **`979` input tok** · **`$0.000191`** | **`-89%` input tokens, `-72%` cost**, `0` hallucinations |
+| **Product landing page** (unreleased phone, specs only in `specs/`) | **`1/3`** visual pass (`6 · 8 · 5`/10) · live price math `2/3` | **`3/3`** visual pass (**`8 · 8 · 8`**/10) · live price math **`3/3`** | Vision critic caught a rear camera drawn on the front screen; patched to `8/10` |
+| **Hand-rolled 3D château** (no 3D library) | `2/3` pass (avg `5.0`/10) | `2/3` pass (avg `5.3`/10) | One JS crash auto-fixed (`1` → `8`/10), one broken patch rolled back; one run stayed broken |
+
+![3-run smartphone stability matrix](docs/assets/stability_smartphone_3runs.png)
+
+<details>
+<summary>3D château matrix (honest: no clear win on raw hand-written 3D)</summary>
+
+![3-run 3D chateau stability matrix](docs/assets/stability_chateau3d_3runs.png)
+
+</details>
+
+## Scope & Honest Trade-offs
+
+- **Application-level guardrails (not an OS sandbox):** `rk_gate.py` blocks dangerous commands, secret reads, and prompt injections as strong defense-in-depth, but complements rather than replaces OS/container isolation.
+- **Highest ROI on multi-file codebases:** Measured live savings are **`-71%` to `-85%` input tokens** and **`0` citation/import hallucinations** on multi-file repos. Single-file greenfield creative tasks benefit mainly from structured rubrics and runtime checks rather than token compression.
+- **Visual judgement limits:** Deterministic 0-VRAM checks catch crashes, blank canvases, overflow, contrast and dead controls, but cannot tell whether a 3D model is upside down or aesthetically good. For that, inspect the `--capture` PNGs with a multimodal agent. Raw hand-written 3D on small models stays variable.
+- **Optional environment flags:** Core stays 100% Python stdlib (`0` required deps, `0 MB VRAM`). Pass `--runtime` (requires optional `playwright`) for headless DOM/layout/WCAG/canvas checks, `--strict-ui` for framing/structure hard gates, `--capture <dir>` to save renders, set `RK_STOP_UI_RUNTIME=1` to run it automatically on Stop, and set `RK_STRICT_SLICE=1` to block unsliced reads of files `> 250` lines.
+- **Language depth:** Deepest AST grounding is Python; JS/TS validates relative imports and named ES exports; Go checks local `go.mod` packages; Rust checks `mod` declarations and `use crate::` symbols; HTML cross-grounds DOM IDs, local assets, and `<style>` braces.
 
 ---
 
 ## Quickstart (1 Command, Windows / macOS / Linux)
 
 ```bash
-# Install into any target project across all 7 AI platforms + closed-world stdio MCP
+# Install across all 7 AI platforms + closed-world stdio MCP (5 tools)
 python install.py --target /path/to/your-project --platforms all --with-mcp
 
-# Check environment, optional tools (pytest, mypy, ruff, ffmpeg, playwright), and SHA-256 lockfile health
+# Check tools & SHA-256 lockfile health
 python install.py --target /path/to/your-project --doctor
 
-# Non-destructive status check, safe upgrade, or full removal
+# Status, upgrade, or complete reversible uninstall
 python install.py --target /path/to/your-project --status
 python install.py --target /path/to/your-project --update
 python install.py --target /path/to/your-project --uninstall
@@ -127,48 +131,39 @@ python install.py --target /path/to/your-project --uninstall
 
 ---
 
-## Architecture & Modules (`1,467 B` Always-On Core)
+## Modules (`11` Stdlib Kernel Scripts)
 
-![reliability-kernel-core v1.0.1 3-tier deterministic architecture](docs/assets/architecture_v1.png)
-
-Always-on prompt budget stays strictly `< 1,500 B`: [`AGENTS.md`](AGENTS.md) (`1,079 B`) + [`.agents/rules/rk-core.md`](.agents/rules/rk-core.md) (`388 B`) = **`1,467 B`** (`1,478 B` total including [`CLAUDE.md`](CLAUDE.md) `11 B` `@AGENTS.md`). Simple questions route via `TIER_0_DIRECT` (`0` scripts executed, `0 B` MCP bloat).
-
-| Module | Purpose | Key Interface |
+| Module | Purpose | Key CLI |
 | :--- | :--- | :--- |
-| **[`rk_verify_gate.py`](.agents/skills/reliability-kernel/scripts/rk_verify_gate.py)** | Standalone pre-gate SHA-256 & tamper verifier | `--platform <host> --event pre_tool --check-only` |
-| **[`rk_discover.py`](.agents/skills/reliability-kernel/scripts/rk_discover.py)** | Supply-chain scanner & SHA-256 lockfile verifier | `--mode audit\|lock\|bootstrap --scope workspace` |
-| **[`rk_gate.py`](.agents/skills/reliability-kernel/scripts/rk_gate.py)** | Multi-host fail-closed hook firewall & Stop gate | `--platform <host> --event <phase>` |
-| **[`rk_reqs.py`](.agents/skills/reliability-kernel/scripts/rk_reqs.py)** | Verbatim Zero-Skip `REQ-01..N` requirement ledger | `--capture`, `--add`, `--resolve`, `--list` |
-| **[`rk_router.py`](.agents/skills/reliability-kernel/scripts/rk_router.py)** | Bilingual FR/EN tier/surface router & fast `repo_map` | `--preflight --query "<task>"` |
-| **[`rk_vision.py`](.agents/skills/reliability-kernel/scripts/rk_vision.py)** | Web UI, image, video & desktop verification runner | `--mode web\|image\|video\|desktop --brief` |
-| **[`rk_verify.py`](.agents/skills/reliability-kernel/scripts/rk_verify.py)** | 7-domain deterministic oracles & AST `--mutate` | `--domain code\|ui\|video\|data\|writing\|game\|critical` |
-| **[`rk_judge.py`](.agents/skills/reliability-kernel/scripts/rk_judge.py)** | 6-pillar automatic workspace scorer (`0–10`) + `fix_hints` | `--workspace . --strict-10 --brief` |
-| **[`rk_mcp.py`](.agents/skills/reliability-kernel/scripts/rk_mcp.py)** | Closed-world stdio JSON-RPC MCP server | `--workspace .` |
-| **[`rk_state.py`](.agents/skills/reliability-kernel/scripts/rk_state.py)** | 2-strike circuit breaker, snapshots & Git rollback | `--snapshot`, `--rollback-and-brief <id>` |
-| **[`vlm_vision_bridge.py`](scripts/vlm_vision_bridge.py)** | Universal `0 MB VRAM` image & video bridge | `--mode image\|video --profile offline` |
+| **[`rk_context.py`](.agents/skills/reliability-kernel/scripts/rk_context.py)** | AST/HTML symbol index, `--map`, `--slice`, `--changed`, telemetry | `--map --query "..." --budget 900 --brief` |
+| **[`rk_ground.py`](.agents/skills/reliability-kernel/scripts/rk_ground.py)** | Python AST, JS/TS, HTML DOM/CSS, CLI flags & fresh-receipt checks | `--check-code --diff --brief` |
+| **[`rk_verify_gate.py`](.agents/skills/reliability-kernel/scripts/rk_verify_gate.py)** | Standalone pre-tool SHA-256 & lockfile integrity verifier | `--platform <host> --event pre_tool --check-only` |
+| **[`rk_discover.py`](.agents/skills/reliability-kernel/scripts/rk_discover.py)** | Supply-chain prompt-injection scanner & SHA-256 lockfile audit | `--mode audit\|lock\|bootstrap --scope workspace` |
+| **[`rk_gate.py`](.agents/skills/reliability-kernel/scripts/rk_gate.py)** | Fail-closed multi-host firewall, `[RK-COST]` & `[RK-GROUND]` hooks | `--platform <host> --event <phase>` |
+| **[`rk_reqs.py`](.agents/skills/reliability-kernel/scripts/rk_reqs.py)** | Verbatim Zero-Skip `REQ-01..N` requirement ledger | `--capture`, `--add`, `--resolve` |
+| **[`rk_router.py`](.agents/skills/reliability-kernel/scripts/rk_router.py)** | Lean 3-domain router (`code`, `ui`, `critical`) + `rk_context` map | `--preflight --query "..." --brief` |
+| **[`rk_verify.py`](.agents/skills/reliability-kernel/scripts/rk_verify.py)** | 3-domain deterministic oracles, `scene_map`, render capture & AST `--mutate` | `--domain ui --runtime --capture .rk/visual --brief` |
+| **[`rk_judge.py`](.agents/skills/reliability-kernel/scripts/rk_judge.py)** | 5-pillar strict workspace evaluator (`0–10`) + `fix_hints` | `--workspace . --strict-10 --brief` |
+| **[`rk_mcp.py`](.agents/skills/reliability-kernel/scripts/rk_mcp.py)** | Closed-world stdio JSON-RPC MCP server (`5` tools, SSRF-safe) | `--workspace .` |
+| **[`rk_state.py`](.agents/skills/reliability-kernel/scripts/rk_state.py)** | 2-strike circuit breaker, checkpoints & clean Git rollback | `--rollback-and-brief <id>` |
 
 ---
 
 ## Reproducible Verification Suite
 
-![reliability-kernel-core v1.0.1 11-pillar scorecard and multi-OS CI](docs/assets/scorecard_v1.png)
-
 ```bash
 python .agents/skills/reliability-kernel/scripts/rk_discover.py --mode audit --scope workspace --workspace .
 python install.py --target . --doctor
-python scripts/vlm_vision_bridge.py --help
+python .agents/skills/reliability-kernel/scripts/rk_ground.py --check-code --brief
 python -m unittest discover -s tests -v
 python -m pytest -q tests
 python tests/benchmark_ab.py
-python -m mypy --strict .agents/skills/reliability-kernel/scripts install.py scripts/install_global_antigravity.py scripts/vlm_vision_bridge.py
-ruff check .agents/skills/reliability-kernel/scripts tests install.py scripts/install_global_antigravity.py scripts/vlm_vision_bridge.py
-ruff check --select F,I,B,UP,E4,E7,E9 .agents/skills/reliability-kernel/scripts/rk_judge.py install.py scripts/install_global_antigravity.py scripts/vlm_vision_bridge.py tests
-python .agents/skills/reliability-kernel/scripts/rk_verify.py --domain writing --target README.md --brief
-python .agents/skills/reliability-kernel/scripts/rk_verify.py --domain writing --target CHANGELOG.md --brief
+python -m mypy --strict .agents/skills/reliability-kernel/scripts install.py scripts/install_global_antigravity.py
+ruff check .agents/skills/reliability-kernel/scripts tests install.py scripts/install_global_antigravity.py
+ruff check --select F,I,B,UP,E4,E7,E9 .agents/skills/reliability-kernel/scripts install.py scripts/install_global_antigravity.py tests
+python .agents/skills/reliability-kernel/scripts/rk_verify.py --domain code --brief --no-receipt
 python .agents/skills/reliability-kernel/scripts/rk_judge.py --workspace . --strict-10 --brief --no-receipt
 ```
-
-*(Verified locally and on GitHub Actions CI across **Ubuntu (`3.10` & `3.12`), macOS (`3.12`), and Windows (`3.12`)**: `8/8` stdlib `unittest` OK, **`851 passed`** locally in `pytest` (no skipped tests on full local toolchain; on fresh CI runners without optional binaries, `pytest` skips `5` Playwright browser tests, `1` `ffmpeg` test when `ffmpeg` is absent, and `2` symlink tests on unprivileged Windows hosts), `11/11` `benchmark_ab` pillars PASS, `0` `mypy --strict` issues across **`13`** source files, `0` `ruff` / extended `ruff` issues, `rk_discover --mode audit` `PASS`, `install.py --doctor` `HEALTHY`, and `rk_judge.py --workspace . --strict-10 --brief --no-receipt` **`10.0/10`**.)*
 
 ---
 
@@ -176,5 +171,5 @@ python .agents/skills/reliability-kernel/scripts/rk_judge.py --workspace . --str
 
 - **Original Creator & Author**: **[@8xJwd](https://github.com/8xJwd)**
 - **Canonical Repository**: [`https://github.com/8xJwd/reliability-kernel-core`](https://github.com/8xJwd/reliability-kernel-core)
-- **License & Mandatory Credit**: Copyright (c) 2026 **8xJwd**. Distributed under the [MIT License](LICENSE). Any copy, fork, redistribution, or substantial portion of this project **must preserve** the copyright and attribution notices in [LICENSE](LICENSE) and [NOTICE](NOTICE) — stripping author credit or passing this work off under another name violates the license.
-- **How to Cite**: Use GitHub's **"Cite this repository"** button or [`CITATION.cff`](CITATION.cff). See [SECURITY.md](SECURITY.md) for responsible disclosure.
+- **License & Mandatory Credit**: Copyright (c) 2026 **8xJwd**. Distributed under the [MIT License](LICENSE). Any copy, fork, redistribution, or substantial portion of this project **must preserve** the copyright and attribution notices in [LICENSE](LICENSE) and [NOTICE](NOTICE).
+- **How to Cite**: Use [`CITATION.cff`](CITATION.cff) and see [SECURITY.md](SECURITY.md) for responsible disclosure.

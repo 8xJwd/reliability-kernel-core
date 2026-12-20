@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 rk_discover.py — Deterministic Multi-Host Capability Discovery, Supply-Chain
-Scanner, SHA-256 Lockfile Verifier, and Hook Path Installer (v0.1).
+Scanner, SHA-256 Lockfile Verifier, and Hook Path Installer (v1.0.0).
 Python 3.10+ stdlib only. Zero network calls.
 """
 from __future__ import annotations
@@ -120,10 +120,6 @@ PROBED_CLIS = [
     "tsc",
     "cargo",
     "go",
-    "ffmpeg",
-    "ffprobe",
-    "godot",
-    "unity",
     "gh",
     "docker",
     "jq",
@@ -230,7 +226,7 @@ def _portable_package_pin(pin: str, ws_root: Path | None, is_global: bool) -> st
 def _atomic_write_text(path: Path, text: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
-    tmp.write_text(text, encoding="utf-8")
+    tmp.write_text(text, encoding="utf-8", newline="\n")
     delays = (0.02, 0.05, 0.1, 0.2)
     for idx, delay in enumerate(delays):
         try:
@@ -812,11 +808,8 @@ def detect_clis_and_oracles() -> tuple[dict[str, Any], dict[str, list[str]]]:
         "pytest",
         "mypy",
         "ruff",
-        "opentimelineio",
-        "pygame",
         "hypothesis",
         "z3",
-        "sqlite3",
     ):
         try:
             py_mods[mod] = importlib.util.find_spec(mod) is not None
@@ -830,31 +823,7 @@ def detect_clis_and_oracles() -> tuple[dict[str, Any], dict[str, list[str]]]:
             for c in ("pytest", "mypy", "ruff", "tsc", "cargo", "go")
             if clis[c]["available"] or (has_py and py_mods.get(c, False))
         ],
-        "game": (
-            [c for c in ("godot", "unity") if clis[c]["available"]]
-            + (["pygame_dummy_sdl"] if py_mods["pygame"] else [])
-        ),
-        "video": (
-            [c for c in ("ffmpeg", "ffprobe") if clis[c]["available"]]
-            + (["opentimelineio"] if py_mods["opentimelineio"] else [])
-        ),
-        "data": (["python"] if clis["python"]["available"] else [])
-        + (["python3"] if clis["python3"]["available"] else [])
-        + (["sqlite3"] if py_mods["sqlite3"] else []),
         "formal_pbt": [m for m in ("hypothesis", "z3") if py_mods[m]],
-        "vision": (
-            (["playwright"] if importlib.util.find_spec("playwright") is not None else [])
-            + (["pillow"] if importlib.util.find_spec("PIL") is not None else [])
-            + (["ffmpeg"] if clis["ffmpeg"]["available"] and clis["ffprobe"]["available"] else [])
-            + (["desktop_win32"] if os.name == "nt" and shutil.which("powershell") else [])
-            + (["desktop_macos"] if sys.platform == "darwin" and shutil.which("screencapture") else [])
-            + (
-                ["desktop_linux"]
-                if sys.platform.startswith("linux")
-                and any(shutil.which(x) for x in ("grim", "scrot", "gnome-screenshot", "import"))
-                else []
-            )
-        ),
         "python_cmd": [py_cmd],
     }
     return clis, oracles
@@ -1192,10 +1161,6 @@ def _resolve_hook_context(workspace_arg: str, from_hook: bool) -> tuple[Path, st
     if workspace_arg == "." and root.name in (".agents", ".agent", ".claude", ".cursor", ".gemini"):
         return root.parent.resolve(), detected_model
     return root, detected_model
-
-
-def _resolve_workspace_root(workspace_arg: str, from_hook: bool) -> Path:
-    return _resolve_hook_context(workspace_arg, from_hook)[0]
 
 
 def main() -> int:

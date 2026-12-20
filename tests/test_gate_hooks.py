@@ -309,27 +309,30 @@ def test_v01_gate_realtime_post_tool_pre_invocation_loop_and_fixes(
     )
     assert "Loop guard" in json.loads(p_loop.stdout)["injectSteps"][0]["systemMessage"]["systemMessage"]
 
-    # 3b. Fresh live_vision regression bridges into PreInvocation once per revision
-    import time
-
-    (ws / ".rk" / "live_vision.json").write_text(
-        json.dumps(
-            {
-                "revision": 4,
-                "updated_at_epoch": time.time(),
-                "target": "index.html",
-                "passed": False,
-                "fix_hints": ["Contrast ratio 1.1:1 too low on badge"],
-            }
-        ),
-        encoding="utf-8",
+    # 3b. [RK-COST] unbounded read (>300L) & [RK-GROUND] post-edit alert bridge into PreInvocation
+    big_py = ws / "big_mod.py"
+    big_py.write_text("\n".join(f"def fn_{i}() -> int:\n    return {i}" for i in range(170)) + "\n", encoding="utf-8")
+    p_cost = run_py(
+        "rk_gate.py",
+        ["--platform", "claude", "--event", "post_tool", "--workspace", str(ws)],
+        stdin_obj={"tool_name": "Read", "tool_input": {"file_path": str(big_py)}},
     )
+    assert "[RK-COST]" in p_cost.stdout
+
+    bad_edit = ws / "bad_edit.py"
+    bad_edit.write_text("from bad import nonexistent_sym_xyz\n", encoding="utf-8")
+    p_gnd = run_py(
+        "rk_gate.py",
+        ["--platform", "antigravity", "--event", "post_tool", "--workspace", str(ws)],
+        stdin_obj={"toolCall": {"name": "write_file", "args": {"Path": str(bad_edit), "Content": "from bad import nonexistent_sym_xyz\n"}}},
+    )
+    assert p_gnd.returncode == 0
     p_lv1 = run_py(
         "rk_gate.py",
         ["--platform", "antigravity", "--event", "pre_invocation", "--workspace", str(ws)],
         stdin_obj={},
     )
-    assert "[RK-LIVE] Visual defect on index.html (rev #4)" in json.loads(p_lv1.stdout)["injectSteps"][0]["systemMessage"]["systemMessage"]
+    assert "[RK-GROUND]" in json.loads(p_lv1.stdout)["injectSteps"][0]["systemMessage"]["systemMessage"]
     p_lv2 = run_py(
         "rk_gate.py",
         ["--platform", "antigravity", "--event", "pre_invocation", "--workspace", str(ws)],
@@ -348,10 +351,10 @@ def test_v01_gate_realtime_post_tool_pre_invocation_loop_and_fixes(
     m_det = json.loads((ws / ".rk" / "capabilities.manifest.json").read_text(encoding="utf-8"))
     assert m_det.get("detected_model") == "gemini-2.5-flash-lite"
 
-    # 4. Model tier auto-detection bug fix: gemini-2.5-flash-lite -> FULL_FOVEAL_ASSIST
+    # 4. Model env var sets no vision_plan and preserves clean UI domain routing
     monkeypatch.setenv("RK_MODEL_NAME", "gemini-2.5-flash-lite")
     r_lite = rk_router.route("Build interactive dashboard UI", {})
-    assert r_lite["vision_plan"]["recommended_mode"] == "FULL_FOVEAL_ASSIST"
+    assert "vision_plan" not in r_lite and r_lite["domain"] == "ui"
 
     # 5. verify_code on pure JS repo with .agents installed must not scan .agents/*.py
     js_ws = tmp_path / "js_repo"
@@ -372,37 +375,26 @@ def test_v01_mcp_server_polyglot_post_tool_and_installer(tmp_path: Path) -> None
     ws.mkdir()
     (ws / "calc.py").write_text("def add(a: int, b: int) -> int:\n    return a + b\n", encoding="utf-8")
 
-    # 1. Direct JSON-RPC handler checks (initialize, tools/list, rk_preflight, rk_see, rk_verify)
+    # 1. Direct JSON-RPC handler checks (initialize, tools/list, rk_preflight, rk_verify)
     r_init = rk_mcp.handle_jsonrpc_message({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}, ws)
     assert r_init is not None and r_init["result"]["serverInfo"]["name"] == "reliability-kernel"
     r_tools = rk_mcp.handle_jsonrpc_message({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}}, ws)
     assert r_tools is not None
     tnames = {t["name"] for t in r_tools["result"]["tools"]}
-    assert {"rk_preflight", "rk_see", "rk_verify", "rk_state"} <= tnames
+    assert {"rk_preflight", "rk_context", "rk_ground", "rk_verify", "rk_state"} == tnames
 
     r_pre = rk_mcp.handle_jsonrpc_message(
         {
             "jsonrpc": "2.0",
             "id": 3,
             "method": "tools/call",
-            "params": {"name": "rk_preflight", "arguments": {"query": "look at my screen"}},
+            "params": {"name": "rk_preflight", "arguments": {"query": "refactor calc.py"}},
         },
         ws,
     )
     assert r_pre is not None
     pre_doc = json.loads(r_pre["result"]["content"][0]["text"])
-    assert pre_doc["vision_plan"]["surface"] == "host_desktop"
-
-    r_desk = rk_mcp.handle_jsonrpc_message(
-        {
-            "jsonrpc": "2.0",
-            "id": 4,
-            "method": "tools/call",
-            "params": {"name": "rk_see", "arguments": {"mode": "desktop", "brief": False}},
-        },
-        ws,
-    )
-    assert r_desk is not None and json.loads(r_desk["result"]["content"][0]["text"])["status"] == "APPROVAL_REQUIRED"
+    assert "mode" in pre_doc and "tier" in pre_doc and "vision_plan" not in pre_doc
 
     # Real stdio JSONL subprocess check
     proc_mcp = subprocess.run(
@@ -415,7 +407,13 @@ def test_v01_mcp_server_polyglot_post_tool_and_installer(tmp_path: Path) -> None
     )
     assert proc_mcp.returncode == 0
     lines_mcp = [json.loads(ln) for ln in proc_mcp.stdout.strip().splitlines() if ln.strip()]
-    assert len(lines_mcp) == 2 and lines_mcp[0]["id"] == 10 and len(lines_mcp[1]["result"]["tools"]) == 4
+    tool_names_sub = {t["name"] for t in lines_mcp[1]["result"]["tools"]}
+    assert (
+        len(lines_mcp) == 2
+        and lines_mcp[0]["id"] == 10
+        and len(tool_names_sub) == 5
+        and {"rk_preflight", "rk_context", "rk_ground", "rk_verify", "rk_state"} == tool_names_sub
+    )
 
     # 2. Polyglot PostToolUse checks (.json + .css)
     (ws / "bad.json").write_text('{"a": }', encoding="utf-8")
@@ -521,3 +519,42 @@ def test_v01_mcp_server_polyglot_post_tool_and_installer(tmp_path: Path) -> None
     assert p_inst2.returncode == 0
     agents_txt2 = (inst_target / "AGENTS.md").read_text(encoding="utf-8")
     assert agents_txt2.count("<!-- reliability-kernel:start -->") == 1
+
+
+def test_strict_slice_and_rk_cost_threshold(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ws = tmp_path / "slice_ws"
+    ws.mkdir()
+    big = ws / "big_mod.py"
+    big.write_text("\n".join(f"x_{i} = {i}" for i in range(280)) + "\n", encoding="utf-8")
+
+    # Without RK_STRICT_SLICE, pre-tool allows unsliced read; post-tool nudges [RK-COST] (>250 lines)
+    monkeypatch.delenv("RK_STRICT_SLICE", raising=False)
+    dec_free, _ = rk_gate.evaluate_pre_tool(
+        "antigravity",
+        {"toolCall": {"name": "read_file", "args": {"Path": str(big)}}},
+        ws,
+    )
+    assert dec_free == "allow"
+    post_msg = rk_gate.evaluate_post_tool(
+        "antigravity",
+        {"toolCall": {"name": "read_file", "args": {"Path": str(big)}}},
+        ws,
+    )
+    assert "[RK-COST]" in post_msg and "280 lines" in post_msg
+
+    # With RK_STRICT_SLICE=1, unsliced read is denied; bounded read is allowed
+    monkeypatch.setenv("RK_STRICT_SLICE", "1")
+    dec_deny, reason = rk_gate.evaluate_pre_tool(
+        "antigravity",
+        {"toolCall": {"name": "read_file", "args": {"Path": str(big)}}},
+        ws,
+    )
+    assert dec_deny == "deny" and "RK_STRICT_SLICE=1" in reason
+    dec_sliced, _ = rk_gate.evaluate_pre_tool(
+        "antigravity",
+        {"toolCall": {"name": "read_file", "args": {"Path": str(big), "StartLine": 1, "EndLine": 40}}},
+        ws,
+    )
+    assert dec_sliced == "allow"

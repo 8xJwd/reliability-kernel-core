@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import json
-import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -11,7 +10,6 @@ import pytest
 
 from tests._kernel_helpers import (
     REPO_ROOT,
-    SCRIPTS_DIR,
     _setup_trusted_ws,
     rk_gate,
     rk_router,
@@ -37,26 +35,19 @@ def test_router_domains_accents_and_caps(tmp_path: Path) -> None:
         assert r["selected_skills"] == []
         assert r["selected_mcp_lazy"] == []
 
-    # Highest score wins (data > code even though python is present)
-    r_data = rk_router.route("Analyser ce dataset CSV avec python et sqlite", manifest)
-    assert r_data["domain"] == "data"
-    assert r_data["mode"] == "SLOW_PATH"
-
-    r_video = rk_router.route("Vérifier montage vidéo MP4 ffmpeg", manifest)
-    assert r_video["domain"] == "video"
-    assert r_video["recommended_effort"] == "high"
-
-    r_crit = rk_router.route("Déploiement en production et supprimer table SQL", manifest)
-    assert r_crit["domain"] == "critical"
-    assert r_crit["mode"] == "SLOW_PATH_FAIL_CLOSED"
-
+    # 1. Code query routes cleanly with skill/MCP caps & excludes quarantined items
     r_code = rk_router.route("Corriger le bug python et lancer pytest", manifest)
     assert r_code["domain"] == "code"
+    assert r_code["mode"] == "SLOW_PATH"
     assert "clean-skill" in r_code["selected_skills"]
     assert "evil-skill" not in r_code["selected_skills"]
     assert "demo_srv:poisoned_tool" not in r_code["selected_mcp_lazy"]
     assert len(r_code["selected_skills"]) <= 2
     assert len(r_code["selected_mcp_lazy"]) <= 3
+
+    r_crit = rk_router.route("Déploiement en production et supprimer table SQL", manifest)
+    assert r_crit["domain"] == "critical"
+    assert r_crit["mode"] == "SLOW_PATH_FAIL_CLOSED"
 
 
 def test_v2_router_preflight_tiers_and_rubrics(tmp_path: Path) -> None:
@@ -142,43 +133,28 @@ def test_v2_red_team_router_freshness_french_critical_and_ui_rubric(tmp_path: Pa
     assert d_crit["mode"] == "SLOW_PATH_FAIL_CLOSED"
 
 
-def test_v01_router_cognitive_dialog_vision_negotiation_and_repo_map(tmp_path: Path) -> None:
+def test_v01_router_cognitive_dialog_grounding_and_repo_map(tmp_path: Path) -> None:
     ws = tmp_path / "cog_ws"
     ws.mkdir()
     (ws / "engine.py").write_text("class PlanetModel:\n    pass\n\ndef compute_flux(t: float) -> float:\n    return t\n", encoding="utf-8")
     manifest = {"skills": [], "clis": {"python": {"available": True}, "git": {"available": True}}, "domain_oracles": {"python_cmd": ["python"]}}
 
-    # Pure logical task -> ANALYTICAL_RIGOROUS, vision OFF, repo_map populated
+    # Pure logical task -> ANALYTICAL_RIGOROUS, vision removed, repo_map delegated to rk_context
     r_code = rk_router.route("Refactor backend Python physics API", manifest, workspace=ws)
     assert r_code["cognitive_mode"] == "ANALYTICAL_RIGOROUS"
-    assert r_code["vision_plan"]["recommended_mode"] == "OFF"
+    assert "vision_plan" not in r_code
+    assert r_code["oracle"] and "rk_verify.py" in r_code["oracle"]
     assert any(e["path"] == "engine.py" and "compute_flux" in e.get("symbols", []) for e in r_code["repo_map"])
 
-    # Pure creative task -> CREATIVE_EXPLORATORY
-    r_cre = rk_router.route("Design artistic branding poster layout and typography", manifest, workspace=ws)
-    assert r_cre["cognitive_mode"] == "CREATIVE_EXPLORATORY"
-    assert r_cre["vision_plan"]["needed"] is True
-    assert r_cre["vision_plan"]["recommended_mode"] == "NEGOTIATE"
-    assert r_cre["kernel_dialog"]["negotiation_question"] is not None
-
-    # Hybrid logical + creative -> HYBRID_PHASED (3 phases) & multi-domain
-    r_hyb = rk_router.route("Build Python backend API and interactive artistic HTML canvas dashboard", manifest, workspace=ws)
-    assert r_hyb["cognitive_mode"] == "HYBRID_PHASED"
-    assert len(r_hyb["execution_phases"]) == 3
+    # Multi-domain UI + code task populates both domains & recommended commands
+    r_hyb = rk_router.route("Build Python backend API and interactive HTML canvas dashboard", manifest, workspace=ws)
     assert "ui" in r_hyb["domains"] and "code" in r_hyb["domains"]
+    assert any("rk_context.py" in c for c in r_hyb["recommended_commands"])
+    assert any("rk_ground.py" in c for c in r_hyb["recommended_commands"])
 
     # Ambiguous single word 'delete' must NOT false-trigger critical
     r_btn = rk_router.route("Ajoute un bouton delete en CSS sur le dashboard", manifest, workspace=ws)
     assert r_btn["domain"] == "ui"
-
-    # Bidirectional negotiation profiles & agent feedback
-    r_strong = rk_router.route("Build dashboard UI", manifest, model_vision="native-strong")
-    assert r_strong["vision_plan"]["recommended_mode"] == "COMPANION_GEOMETRY"
-    r_weak = rk_router.route("Build dashboard UI", manifest, model_vision="native-weak")
-    assert r_weak["vision_plan"]["recommended_mode"] == "FULL_FOVEAL_ASSIST"
-    r_fb = rk_router.route("Build dashboard UI", manifest, model_vision="auto", agent_feedback="need_foveal_vision shift_creative")
-    assert r_fb["vision_plan"]["recommended_mode"] == "FULL_FOVEAL_ASSIST"
-    assert r_fb["cognitive_mode"] == "CREATIVE_EXPLORATORY"
 
 
 @pytest.mark.parametrize(
@@ -195,13 +171,9 @@ def test_router_short_code_tasks_are_not_tier0(query: str) -> None:
     assert rk_router.classify("écris un poème sur la mer")[1] == "FAST_PATH"
 
 
-def test_v01_lean_efficiency_compact_router_vision_brief_hints_and_prompt_budget(
+def test_v01_lean_efficiency_compact_router_stop_gate_and_prompt_budget(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    import importlib.util
-
-    import rk_vision  # type: ignore[import-not-found]
-
     # 1. Combined always-on prompt budget must stay compact (< 1,600 bytes)
     combined_bytes = (REPO_ROOT / "AGENTS.md").stat().st_size + (
         REPO_ROOT / ".agents" / "rules" / "rk-core.md"
@@ -226,27 +198,11 @@ def test_v01_lean_efficiency_compact_router_vision_brief_hints_and_prompt_budget
     assert len(raw_out.splitlines()) == 1
     assert "re-run rk_router" not in raw_out.lower()
     dec = json.loads(raw_out)
-    assert dec["cli_rule"] and dec["dialog"]
-    assert dec["vision_plan"]["needed"] is True
-    assert "--brief" in dec["vision_plan"]["cmd"]
+    assert dec["cli_rule"]
+    assert "vision_plan" not in dec
+    assert dec["oracle"] and "rk_verify.py" in dec["oracle"]
 
-    # 3. Video brief hint must surface gt(scene,0.3) without requiring agent to read rk_vision.py
-    vid_brief = rk_vision.brief_vision_report(
-        {
-            "mode": "video",
-            "passed": True,
-            "metadata": {"duration_sec": 6.0},
-            "audio_qc": {"integrated_lufs": -16.0},
-            "scene_change_timestamps": [],
-            "contact_sheet": "sheet.jpg",
-            "fix_hints": [
-                "0 scene cuts detected at FFmpeg threshold gt(scene,0.3): create distinct background/palette transitions between scenes."
-            ],
-        }
-    )
-    assert "PASS vision:video" in vid_brief and "gt(scene,0.3)" in vid_brief
-
-    # 4. Hybrid Python + HTML workspace must verify BOTH code and UI on Stop
+    # 3. Hybrid Python + HTML workspace must verify BOTH code and UI on Stop
     hyb = tmp_path / "hyb_stop"
     hyb.mkdir()
     (hyb / "calc.py").write_text("def ok() -> int:\n    return 1\n", encoding="utf-8")
@@ -259,61 +215,13 @@ def test_v01_lean_efficiency_compact_router_vision_brief_hints_and_prompt_budget
     ok_hyb, reason_hyb = rk_gate.evaluate_stop_gate(hyb, {})
     assert not ok_hyb and "FAIL ui" in reason_hyb
 
-    # 5. Live Playwright web check: fail-closed overflow hint + green brief + auto-receipt
-    if importlib.util.find_spec("playwright") is not None:
-        (hyb / "bad_overflow.html").write_text(
-            "<!DOCTYPE html><html><head><meta name='viewport' content='width=device-width,initial-scale=1'><title>OF</title></head>"
-            "<body><div style='width:2200px'>Overflow</div></body></html>",
-            encoding="utf-8",
-        )
-        p_bad = run_py(
-            "rk_vision.py",
-            ["--mode", "web", "--target", "bad_overflow.html", "--workspace", str(hyb), "--brief"],
-        )
-        assert p_bad.returncode == 1
-        assert "FAIL vision:web" in p_bad.stdout
-        assert "Horizontal overflow" in p_bad.stdout
 
-        (hyb / "good.html").write_text(
-            "<!DOCTYPE html><html><head><meta name='viewport' content='width=device-width,initial-scale=1'><title>Good</title></head>"
-            "<body><h1>Clean</h1></body></html>",
-            encoding="utf-8",
-        )
-        p_good = run_py(
-            "rk_vision.py",
-            ["--mode", "web", "--target", "good.html", "--workspace", str(hyb), "--brief"],
-        )
-        assert p_good.returncode == 0
-        assert p_good.stdout.strip().startswith("PASS vision:web")
-        assert len(p_good.stdout.strip()) < 350
-        receipt = json.loads((hyb / ".rk" / "last_verify.json").read_text(encoding="utf-8"))
-        assert receipt["domain"] == "ui" and receipt["passed"] is True
-
-
-def test_v01_surface_routing_user_pc_override_and_lessons(tmp_path: Path) -> None:
+def test_v01_lessons_persistence_without_pii_leak(tmp_path: Path) -> None:
     manifest = {
         "skills": [],
         "clis": {"python": {"available": True}},
         "domain_oracles": {"python_cmd": ["python"]},
     }
-
-    r_ui = rk_router.route("Build interactive HTML dashboard", manifest, agent_surface="auto")
-    assert r_ui["vision_plan"]["surface"] == "agent_browser"
-
-    r_pc = rk_router.route("Vois mon pc et regarde mon ecran pour voir le bug", manifest, agent_surface="browser")
-    assert r_pc["vision_plan"]["needed"] is True
-    assert r_pc["vision_plan"]["surface"] == "host_desktop"
-    assert r_pc["vision_plan"]["surface_reason"] == "explicit_user_pc_override"
-    compact_pc = rk_router._compact_cli_view("Vois mon pc", r_pc)
-    assert compact_pc["vision_plan"]["surface"] == "host_desktop"
-    assert "--mode desktop" in compact_pc["vision_plan"]["cmd"]
-
-    r_headless = rk_router.route("Build interactive HTML dashboard", manifest, agent_surface="none")
-    assert r_headless["vision_plan"]["surface"] == "host_desktop"
-    assert r_headless["vision_plan"]["surface_reason"] == "no_agent_browser_fallback"
-
-    r_vid = rk_router.route("Check video montage mp4", manifest)
-    assert r_vid["vision_plan"]["surface"] == "media_file"
 
     # Verified FAIL -> PASS cross-session lesson persistence without leaking PII paths
     ws = tmp_path / "lesson_ws"
@@ -391,31 +299,13 @@ def test_v01_toolbox_lists_every_trusted_tool_and_weak_vision_explores() -> None
     assert {row["id"] for row in compact["toolbox"]} == ids
     assert "not the only ones" in compact["toolbox_rule"]
 
-    named = rk_router.route(
-        "Build interactive dashboard UI",
-        {"detected_model": "zai-glm-5"},
-    )
-    assert named["vision_plan"]["recommended_mode"] == "FULL_FOVEAL_ASSIST"
-    assert "--detail foveal --explore --brief" in named["vision_plan"]["commands"]["web"]
-
-    blind = rk_router.route(
-        "Build interactive dashboard UI",
-        {},
-        model_vision="text-only",
-    )
-    assert blind["vision_plan"]["recommended_mode"] == "TEXT_FOVEAL_ASSIST"
-    assert "--detail text --explore --brief" in blind["vision_plan"]["commands"]["web"]
-
-    anon = rk_router.route("Design artistic branding poster layout and typography", {})
-    assert anon["vision_plan"]["recommended_mode"] == "NEGOTIATE"
-
     haiku = rk_router.route("Écris un court haïku sur la pluie", manifest)
     assert haiku["mode"] == "FAST_PATH"
     assert "toolbox" not in haiku
 
 
-def test_v01_creative_routing_craft_rubrics_and_video_skill(tmp_path: Path) -> None:
-    # 1. Trivial creative prompts stay zero-tax FAST_PATH
+def test_v01_lean_routing_and_domain_rubrics(tmp_path: Path) -> None:
+    # 1. Trivial Q&A / creative prompts stay zero-tax FAST_PATH
     for q in (
         "Écris un court haïku sur la pluie",
         "Ecris un slogan court pour un cafe",
@@ -426,158 +316,27 @@ def test_v01_creative_routing_craft_rubrics_and_video_skill(tmp_path: Path) -> N
         assert r_fast["tier"] == "TIER_0_DIRECT"
         assert r_fast["quality_rubric"] == []
 
-    # 2. Ambitious long-form fiction -> SLOW_PATH + CREATIVE_EXPLORATORY + 2 phases
-    r_fic = rk_router.route(
-        "Ecris une nouvelle de science-fiction de 1500 mots avec tension dramatique, personnages nuances et chute memorable",
+    # 2. Rigorous refactor -> TIER_2_RIGOROUS + AST slicing & grounding rubric
+    r_rig = rk_router.route(
+        "Refactor the entire backend Python architecture and audit all modules",
         {},
     )
-    assert r_fic["mode"] == "SLOW_PATH"
-    assert r_fic["domain"] == "writing"
-    assert r_fic["cognitive_mode"] == "CREATIVE_EXPLORATORY"
-    assert [p["posture"] for p in r_fic["execution_phases"]] == [
-        "CREATIVE_EXPLORATORY",
-        "CREATIVE_CRITIQUE",
-    ]
-    assert any("cliché" in item.lower() for item in r_fic["quality_rubric"])
+    assert r_rig["mode"] == "SLOW_PATH"
+    assert r_rig["domain"] == "code"
+    assert r_rig["tier"] == "TIER_2_RIGOROUS"
+    assert any("rk_context.py" in item for item in r_rig["quality_rubric"])
 
-    # 3. Creative pitch deck mentioning an app must NOT trigger app blueprint clarification
-    r_pitch = rk_router.route(
-        "Ecris un scenario creatif immersif et un pitch deck narratif complet pour lancer une app",
-        {},
-    )
-    assert r_pitch["domain"] == "writing"
-    assert r_pitch["cognitive_mode"] == "CREATIVE_EXPLORATORY"
-    assert "scope_discernment" not in r_pitch
-
-    # 4. Vague app build request preserves TIER_2_RIGOROUS + scope discernment
-    r_app = rk_router.route("je veux faire une application pour raconter des histoires", {})
-    assert r_app["tier"] == "TIER_2_RIGOROUS"
-    assert r_app["scope_discernment"]["clarity"] == "NEEDS_CLARIFICATION"
-
-    # 5. Motion design request routes to video (media_file) + bespoke rubric, never UI
-    r_vid = rk_router.route(
-        "Realise une animation motion design 60fps de lancement produit avec transitions fluides et sound design",
-        {},
-    )
-    assert r_vid["domain"] == "video"
-    assert r_vid["cognitive_mode"] == "CREATIVE_EXPLORATORY"
-    assert r_vid["vision_plan"]["surface"] == "media_file"
-    assert any("art direction" in item.lower() for item in r_vid["quality_rubric"])
-
-    # 6. Creative UI design elevates art direction while keeping devicePixelRatio + compact CLI < 1250B
-    r_ui_cre = rk_router.route("Design artistic branding poster layout and typography", {})
-    assert r_ui_cre["domain"] == "ui"
-    assert r_ui_cre["cognitive_mode"] == "CREATIVE_EXPLORATORY"
-    assert "art direction" in r_ui_cre["quality_rubric"][0].lower()
-    assert any("devicePixelRatio" in item for item in r_ui_cre["quality_rubric"])
-    compact_cre = json.dumps(
-        rk_router._compact_cli_view("Design artistic branding poster layout and typography", r_ui_cre),
+    # 3. UI request keeps devicePixelRatio + compact CLI < 1250B and never routes to dead media domains
+    r_ui = rk_router.route("Build interactive HTML canvas dashboard and responsive layout", {})
+    assert r_ui["domain"] == "ui"
+    assert any("devicePixelRatio" in item for item in r_ui["quality_rubric"])
+    compact_ui = json.dumps(
+        rk_router._compact_cli_view("Build interactive HTML canvas dashboard", r_ui),
         separators=(",", ":"),
         ensure_ascii=False,
     )
-    assert len(compact_cre) < 1250
+    assert len(compact_ui) < 1250
 
-    # 7. Motion-design preflight on the repo routes to the video domain
-    p_pre = run_py(
-        "rk_router.py",
-        [
-            "--preflight",
-            "--scope",
-            "workspace",
-            "--workspace",
-            str(REPO_ROOT),
-            "--query",
-            "Cree une vraie video bien design de presentation produit avec motion design, animations typographiques et sound design",
-        ],
-    )
-    assert p_pre.returncode == 0
-    dec_repo = json.loads(p_pre.stdout)
-    assert dec_repo["domain"] == "video"
-
-    # 8. Creative writing telemetry flags AI clichés cleanly without breaking clean Markdown
-    c_ws = tmp_path / "creative_wr"
-    c_ws.mkdir()
-    (c_ws / "slop.md").write_text(
-        "# Launch\n\nIn today's fast-paced world, let us delve into innovation. "
-        "Il est important de noter que la solution est un véritable game-changer.\n",
-        encoding="utf-8",
-    )
-    wr_slop = rk_verify.verify_writing(c_ws, "slop.md")
-    assert wr_slop["passed"] is True
-    assert wr_slop["creative_metrics"]["word_count"] >= 18
-    assert len(wr_slop["creative_metrics"]["ai_cliche_hits"]) >= 3
-    assert wr_slop["craft_warnings"]
-
-    # 9. Video creative_qc telemetry measures HD resolution, loudness & scene diversity
-    if shutil.which("ffmpeg") and shutil.which("ffprobe"):
-        v_ws = tmp_path / "creative_vid"
-        v_ws.mkdir()
-        clip = v_ws / "motion_probe.mp4"
-        subprocess.run(
-            [
-                "ffmpeg",
-                "-y",
-                "-f",
-                "lavfi",
-                "-i",
-                "testsrc2=size=1280x720:rate=30:duration=2.0",
-                "-f",
-                "lavfi",
-                "-i",
-                "sine=frequency=440:sample_rate=48000:duration=2.0",
-                "-af",
-                "volume=-12dB",
-                "-c:v",
-                "libx264",
-                "-pix_fmt",
-                "yuv420p",
-                "-c:a",
-                "aac",
-                str(clip),
-            ],
-            check=True,
-            capture_output=True,
-            timeout=60,
-        )
-        v_res = rk_verify.verify_video(v_ws, "motion_probe.mp4")
-        assert v_res["passed"] is True
-        cqc = v_res.get("creative_qc") or {}
-        assert cqc.get("is_hd") is True
-        assert cqc.get("fps_smooth") is True
-        assert cqc.get("contrast_range") is not None and cqc["contrast_range"] > 20.0
-        assert cqc.get("scene_diversity_score") is not None and cqc["scene_diversity_score"] > 1.0
-
-    # 10. Regression guards from creative evaluation:
-    # (a) compact CLI surfaces execution_phases for CREATIVE_EXPLORATORY
-    p_fic_cli = run_py(
-        "rk_router.py",
-        [
-            "--preflight",
-            "--scope",
-            "workspace",
-            "--workspace",
-            str(REPO_ROOT),
-            "--query",
-            "Ecris une nouvelle de science-fiction de 1500 mots avec tension dramatique, personnages nuances et chute memorable",
-        ],
-    )
-    assert p_fic_cli.returncode == 0
-    dec_fic_cli = json.loads(p_fic_cli.stdout)
-    assert [p["posture"] for p in dec_fic_cli.get("execution_phases", [])] == [
-        "CREATIVE_EXPLORATORY",
-        "CREATIVE_CRITIQUE",
-    ]
-
-    # (b) creative fiction about tech/code topics stays writing + CREATIVE_EXPLORATORY
-    r_cyber = rk_router.route(
-        "Write a 2000-word cyberpunk short story about a rogue Python script and a database heist",
-        {},
-    )
-    assert r_cyber["domain"] == "writing"
-    assert r_cyber["domains"] == ["writing"]
-    assert r_cyber["cognitive_mode"] == "CREATIVE_EXPLORATORY"
-
-    # (c) web UI landing page stays CREATIVE_EXPLORATORY and is never routed to the video domain
     p_ui_cli = run_py(
         "rk_router.py",
         [
@@ -587,20 +346,16 @@ def test_v01_creative_routing_craft_rubrics_and_video_skill(tmp_path: Path) -> N
             "--workspace",
             str(REPO_ROOT),
             "--query",
-            "Design a luxury editorial web landing page with bold typography and interactive canvas",
+            "Design a luxury responsive web landing page with interactive canvas",
         ],
     )
     assert p_ui_cli.returncode == 0
     dec_ui_cli = json.loads(p_ui_cli.stdout)
     assert dec_ui_cli["domain"] == "ui"
-    assert dec_ui_cli["cognitive_mode"] == "CREATIVE_EXPLORATORY"
+    assert dec_ui_cli["mode"] == "SLOW_PATH"
 
 
-def test_v01_concrete_audit_fixes_and_scope_discernment(tmp_path: Path) -> None:
-    import importlib.util
-
-    import rk_vision  # type: ignore[import-not-found]
-
+def test_v01_rollback_mutation_install_and_scope_discernment(tmp_path: Path) -> None:
     # 1. rk_state --rollback-and-brief works out-of-the-box without --init and preserves .agents/.gitignore
     rb_ws = tmp_path / "adhoc_rb"
     rb_ws.mkdir()
@@ -679,36 +434,7 @@ def test_v01_concrete_audit_fixes_and_scope_discernment(tmp_path: Path) -> None:
     copilot_cfg = json.loads((inst_dir / ".github" / "hooks" / "hooks.json").read_text(encoding="utf-8"))
     assert "powershell" in copilot_cfg["hooks"]["preToolUse"][0]
 
-    # 4. External target rk_vision call must not overwrite workspace .rk/last_verify.json
-    if importlib.util.find_spec("playwright") is not None:
-        ext_ws = tmp_path / "ext_guard_ws"
-        (ext_ws / ".rk").mkdir(parents=True)
-        sentinel = {"domain": "code", "passed": True, "target": "src"}
-        (ext_ws / ".rk" / "last_verify.json").write_text(json.dumps(sentinel), encoding="utf-8")
-        ext_html = tmp_path / "outside_target.html"
-        ext_html.write_text("<html><body><button>Dead</button></body></html>", encoding="utf-8")
-        subprocess.run(
-            [
-                sys.executable,
-                str(SCRIPTS_DIR / "rk_vision.py"),
-                "--mode",
-                "web",
-                "--workspace",
-                str(ext_ws),
-                "--target",
-                str(ext_html),
-                "--detail",
-                "companion",
-            ],
-            cwd=str(REPO_ROOT),
-            capture_output=True,
-            text=True,
-            timeout=60,
-        )
-        saved_lv = json.loads((ext_ws / ".rk" / "last_verify.json").read_text(encoding="utf-8"))
-        assert saved_lv["passed"] is True and saved_lv["domain"] == "code"
-
-    # 5. Ambiguity & Application Blueprint Discernment
+    # 4. Ambiguity & Application Blueprint Discernment
     r_app = rk_router.route("je veux faire une application pour raconter des histoires", {})
     assert r_app["mode"] == "SLOW_PATH"
     assert r_app["tier"] == "TIER_2_RIGOROUS"
@@ -731,4 +457,38 @@ def test_v01_concrete_audit_fixes_and_scope_discernment(tmp_path: Path) -> None:
 
     r_det = rk_router.route("Build a FastAPI SQLite SaaS web app with pytest endpoints", {})
     assert "scope_discernment" not in r_det
-    assert rk_vision is not None
+
+
+def test_fast_path_analytical_questions_skip_zero_skip_nag(tmp_path: Path) -> None:
+    import rk_reqs  # type: ignore[import-not-found]
+
+    ws = tmp_path / "fast_ux"
+    ws.mkdir()
+    for q in (
+        "le soucis c'est que les résultats visuels ne sont pas concluants, j'aimerais une analyse pour cela",
+        "explique moi en detail le projet pour que je vois la ou ca ne vas pas",
+        "compare both approaches and explain why",
+    ):
+        domain, mode, _ = rk_router.classify(q)
+        assert mode == "FAST_PATH", (q, domain, mode)
+        doc = rk_reqs.capture_prompt(ws, q)
+        assert doc["mode"] == "FAST_PATH"
+        ok, reason = rk_reqs.check_requirements_gate(ws)
+        assert ok is True and reason == ""
+
+    assert rk_router.classify("analyse et corrige le bug dans app.py")[1] == "SLOW_PATH"
+    dom_crit, mode_crit, _ = rk_router.classify("Supprime les tables SQL et explique")
+    assert (dom_crit, mode_crit) == ("critical", "SLOW_PATH_FAIL_CLOSED")
+
+    r_3d = rk_router.route("Build interactive 3D WebGL French Chateau", {})
+    assert any("devicePixelRatio" in item for item in r_3d["quality_rubric"])
+    assert any("--strict-ui" in item for item in r_3d["quality_rubric"])
+    assert all("lookAt" not in item for item in r_3d["quality_rubric"])
+    assert all("getContext('webgl2')" not in item for item in r_3d["quality_rubric"])
+    assert len(json.dumps(rk_router._compact_cli_view("Build interactive 3D WebGL French Chateau", r_3d))) < 1500
+
+    r_site = rk_router.route("Build flagship smartphone web landing page", {})
+    assert r_site["quality_rubric"] == r_3d["quality_rubric"]
+    assert any("devicePixelRatio" in item for item in r_site["quality_rubric"])
+    assert any("--strict-ui" in item for item in r_site["quality_rubric"])
+    assert len(json.dumps(rk_router._compact_cli_view("Build flagship smartphone web landing page", r_site))) < 1500

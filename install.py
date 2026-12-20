@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: MIT
 # Copyright (c) 2026 8xJwd (https://github.com/8xJwd/reliability-kernel-core)
 """
-install.py — Portable 1-Command Installer for reliability-kernel (v0.1).
+install.py — Portable 1-Command Installer for reliability-kernel (v1.0.0).
 Installs the skill bundle, rules, subagent, platform lifecycle hooks, .gitignore rules,
 optional stdio MCP config, and locks capabilities without overwriting existing user files.
 Python 3.10+ stdlib only. Zero machine-specific paths or PII.
@@ -50,24 +50,18 @@ RK_GITIGNORE_ENTRIES: list[str] = [
     ".rk/feature_list.json",
     ".rk/progress.log",
     ".rk/handoff_*.json",
-    ".rk/contact_sheet_*.jpg",
     ".rk/gate_audit.log",
     ".rk/last_verify.json",
     ".rk/stop_verify.json",
     ".rk/last_failure.json",
     ".rk/lessons.json",
-    ".rk/vision_*.png",
-    ".rk/vision_*.jpg",
-    ".rk/vision_memory.json",
-    ".rk/live_vision.json",
-    ".rk/live_vision.stop",
-    ".rk/live_vision.cmd.json",
-    ".rk/live_vision.reply.json",
     ".rk/session_pulse.json",
     ".rk/pending_alert.json",
     ".rk/requirements.json",
     ".rk/stop_loop.json",
     ".rk/judge_report.json",
+    ".rk/symbol_index.json",
+    ".rk/cost_telemetry.json",
     ".rk/KERNEL_TAMPERED",
     ".agents/.rk/",
 ]
@@ -128,6 +122,8 @@ def _adapt_hook_commands(node: Any, py_cmd: str, platform: str = "") -> Any:
 
 
 _RK_MARKERS = (
+    "rk_context.py",
+    "rk_ground.py",
     "rk_gate.py",
     "rk_verify_gate.py",
     "rk_discover.py",
@@ -137,7 +133,6 @@ _RK_MARKERS = (
     "rk_router.py",
     "rk_state.py",
     "rk_verify.py",
-    "rk_vision.py",
 )
 
 _KERNEL_AGENTS_RE = re.compile(
@@ -398,7 +393,7 @@ def status_kernel(target: Path) -> dict[str, Any]:
 
     return {
         "status": "ok",
-        "version": "0.1" if scripts else None,
+        "version": "1.0.0" if scripts else None,
         "installed": (scripts_dir / "rk_router.py").is_file(),
         "target": target.name,
         "skill_scripts_count": len(scripts),
@@ -679,7 +674,7 @@ def install_kernel(
 
     return {
         "status": "dry_run" if dry_run else ("updated" if update else "ok"),
-        "version": "0.1",
+        "version": "1.0.0",
         "target": target.name,
         "python_cmd": py_cmd,
         "installed": installed,
@@ -937,21 +932,18 @@ def uninstall_kernel(target: Path, dry_run: bool = False) -> dict[str, Any]:
             "stop_verify.json",
             "last_failure.json",
             "lessons.json",
-            "vision_memory.json",
-            "live_vision.json",
-            "live_vision.stop",
-            "live_vision.cmd.json",
-            "live_vision.reply.json",
             "session_pulse.json",
             "pending_alert.json",
             "requirements.json",
             "stop_loop.json",
             "judge_report.json",
+            "symbol_index.json",
+            "cost_telemetry.json",
             "KERNEL_TAMPERED",
         }
         if not dry_run:
             for item in list(rk_dir.iterdir()):
-                if item.name in known_rk or item.name.startswith(("vision_", "handoff_", "contact_sheet_")):
+                if item.name in known_rk or item.name.startswith("handoff_"):
                     if item.is_file():
                         item.unlink()
             _prune_empty_dirs(rk_dir, target)
@@ -970,7 +962,7 @@ def uninstall_kernel(target: Path, dry_run: bool = False) -> dict[str, Any]:
 
     return {
         "status": "dry_run" if dry_run else "uninstalled",
-        "version": "0.1",
+        "version": "1.0.0",
         "target": target.name,
         "removed": removed,
         "preserved": preserved,
@@ -995,8 +987,6 @@ def doctor_kernel(target: Path) -> dict[str, Any]:
         "ruff": shutil.which("ruff") is not None
         or importlib.util.find_spec("ruff") is not None,
         "node": shutil.which("node") is not None,
-        "ffmpeg": shutil.which("ffmpeg") is not None,
-        "playwright": importlib.util.find_spec("playwright") is not None,
         "bwrap": shutil.which("bwrap") is not None,
     }
     workspace = status_kernel(target)
@@ -1139,7 +1129,7 @@ def doctor_kernel(target: Path) -> dict[str, Any]:
 def main() -> int:
     _configure_stdio()
     parser = argparse.ArgumentParser(
-        description="Portable 1-command lifecycle manager for reliability-kernel v0.1"
+        description="Portable 1-command lifecycle manager for reliability-kernel v1.0.0"
     )
     parser.add_argument("--target", default=None, help="Target workspace directory")
     parser.add_argument(
