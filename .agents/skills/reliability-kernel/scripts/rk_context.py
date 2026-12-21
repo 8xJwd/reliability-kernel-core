@@ -1360,6 +1360,134 @@ def apply_search_replace_blocks(
     return updated, applied
 
 
+def _format_numbered_lines(lines: list[str], selected: list[int]) -> str:
+    out: list[str] = []
+    prev = -1
+    for ln_no in selected:
+        if prev != -1 and ln_no > prev + 1:
+            out.append("...")
+        out.append(f"L{ln_no}: {lines[ln_no - 1]}")
+        prev = ln_no
+    return "\n".join(out)
+
+
+def _find_const_reassignments(lines: list[str]) -> set[int]:
+    """Locate const declarations paired with later reassignments in JS/TS."""
+    const_decls: dict[str, list[int]] = {}
+    decl_rx = re.compile(r"\bconst\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*=")
+    for idx, ln in enumerate(lines, start=1):
+        for m in decl_rx.finditer(ln):
+            name = m.group(1)
+            const_decls.setdefault(name, []).append(idx)
+
+    hits: set[int] = set()
+    n = len(lines)
+    for name, decl_lines in const_decls.items():
+        first_decl = decl_lines[0]
+        esc = re.escape(name)
+        reassign_rx = re.compile(
+            rf"(?<![.\w$]){esc}\s*(?:=(?![=>])|\+=|-=|\*=|/=|%=|\+\+|--)"
+            rf"|(?:\+\+|--)\s*{esc}(?![\w$])"
+        )
+        reassigned: list[int] = []
+        for idx in range(first_decl + 1, n + 1):
+            ln_txt = lines[idx - 1]
+            if re.search(rf"\b(?:let|var|const)\s+{esc}\s*=", ln_txt):
+                continue
+            stripped = ln_txt.strip()
+            if stripped.startswith("//"):
+                continue
+            if reassign_rx.search(ln_txt):
+                reassigned.append(idx)
+        if reassigned:
+            for d_ln in decl_lines:
+                for k in range(max(1, d_ln - 4), min(n, d_ln + 4) + 1):
+                    hits.add(k)
+            for r_ln in reassigned[:4]:
+                for k in range(max(1, r_ln - 4), min(n, r_ln + 4) + 1):
+                    hits.add(k)
+    return hits
+
+
+def slice_error_context(
+    content: str,
+    defects: list[str],
+    *,
+    max_lines: int = 160,
+) -> str:
+    """Extract ultra-compact numbered line slices for JS syntax/runtime or visual defects."""
+    lines = content.splitlines()
+    n = len(lines)
+    if n <= max_lines:
+        return "\n".join(f"L{i + 1}: {ln}" for i, ln in enumerate(lines))
+
+    joined = "\n".join(defects)
+    low = joined.lower()
+    is_syntax_or_runtime = any(
+        cue in low
+        for cue in (
+            "syntax error",
+            "pageerror",
+            "unexpected",
+            "is not defined",
+            "assignment to constant",
+            "cannot read",
+            "typeerror",
+            "referenceerror",
+        )
+    )
+
+    wanted: set[int] = set()
+    line_rx = re.compile(r"(?:\bL|:)(\d+)(?::\d+)?\b")
+    for m in line_rx.finditer(joined):
+        ln_no = int(m.group(1))
+        if 1 <= ln_no <= n:
+            for k in range(max(1, ln_no - 15), min(n, ln_no + 15) + 1):
+                wanted.add(k)
+
+    if is_syntax_or_runtime:
+        if "assignment to constant" in low:
+            wanted.update(_find_const_reassignments(lines))
+        if wanted:
+            selected = sorted(wanted)[:max_lines]
+            return _format_numbered_lines(lines, selected)
+
+    # Visual/VLM or unlocated defect path: prioritize critical geometry/culling lines first
+    high_patterns: list[str] = []
+    patterns: list[str] = []
+    if any(k in low for k in ("upside", "invert", "float", "ground", "water", "moat", "occlud", "slice", "edge-on", "wedge", "sliver", "missing", "tiny", "angle", "camera", "clip", "margin")):
+        high_patterns.extend([r"backface", r"cull", r"area\s*[<>]", r"\.sort\s*\(", r"z-?sort", r"function\s+project\s*\("])
+        patterns.extend([r"worldToCam", r"lookAt", r"pitch", r"elev", r"cam\s*[:=]", r"water", r"moat", r"terrace", r"depth"])
+    if any(k in low for k in ("contrast", "wcag", "transparent", "headline", "text", "h1", "cta")):
+        patterns.extend([r"<h1", r"h1\s*\{", r"color\s*:", r"text-fill-color", r"background-clip", r"opacity"])
+    if any(k in low for k in ("black", "unlit", "dark", "shadow", "light", "normal", "shade", "sun")):
+        patterns.extend([r"shade", r"light", r"normal", r"sunDir", r"ambient"])
+    if any(k in low for k in ("canvas", "phone", "screen", "dot", "render", "draw", "castle", "chateau", "tree", "roof", "tower")):
+        patterns.extend([r"function\s+(?:draw|render|shade|project|build|paint)\w*\s*\("])
+    if not patterns and not high_patterns:
+        patterns = [r"function\s+draw", r"function\s+render", r"getContext", r"<h1"]
+
+    if high_patterns:
+        hrx = re.compile("|".join(high_patterns), re.IGNORECASE)
+        for idx, ln in enumerate(lines, start=1):
+            if len(wanted) >= max_lines:
+                break
+            if hrx.search(ln):
+                for k in range(max(1, idx - 3), min(n, idx + 14) + 1):
+                    wanted.add(k)
+
+    if patterns and len(wanted) < max_lines:
+        rx = re.compile("|".join(patterns), re.IGNORECASE)
+        for idx, ln in enumerate(lines, start=1):
+            if len(wanted) >= max_lines:
+                break
+            if rx.search(ln):
+                for k in range(max(1, idx - 3), min(n, idx + 14) + 1):
+                    wanted.add(k)
+    selected = sorted(wanted)[:max_lines] or list(range(1, min(n, max_lines) + 1))
+    return _format_numbered_lines(lines, selected)
+
+
 def main(argv: list[str] | None = None) -> int:
     _configure_stdio()
     parser = argparse.ArgumentParser(

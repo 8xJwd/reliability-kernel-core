@@ -837,8 +837,9 @@ _JS_LAYOUT_AUDIT = """() => {
     let cur = el;
     while (cur && cur.nodeType === 1) {
       const cs = window.getComputedStyle(cur);
-      let col = parseRgba(cs.backgroundColor);
-      if (!col || col[3] <= 0.01) {
+      const isSelfClipText = (cur === el) && (cs.backgroundClip === 'text' || cs.webkitBackgroundClip === 'text');
+      let col = isSelfClipText ? null : parseRgba(cs.backgroundColor);
+      if (!isSelfClipText && (!col || col[3] <= 0.01)) {
         col = parseGradientBg(cs.backgroundImage);
       }
       if (col && col[3] > 0.01) {
@@ -875,7 +876,16 @@ _JS_LAYOUT_AUDIT = """() => {
     if (!fgRaw) continue;
     checkedText++;
     const bg = effectiveBg(el);
-    const fg = fgRaw[3] < 0.99 ? blend(fgRaw, bg) : fgRaw;
+    const clipText = (cs.backgroundClip === 'text' || cs.webkitBackgroundClip === 'text');
+    const fillRaw = parseRgba(cs.webkitTextFillColor || '');
+    const isTransparentText = fgRaw[3] < 0.05 || (fillRaw !== null && fillRaw[3] < 0.05);
+    let fg;
+    if (clipText && isTransparentText) {
+      const gradFg = parseGradientBg(cs.backgroundImage);
+      fg = gradFg ? (gradFg[3] < 0.99 ? blend(gradFg, bg) : gradFg) : blend(fgRaw, bg);
+    } else {
+      fg = fgRaw[3] < 0.99 ? blend(fgRaw, bg) : fgRaw;
+    }
     const l1 = relLum(fg);
     const l2 = relLum(bg);
     const ratio = (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
@@ -1125,7 +1135,28 @@ def _verify_html_runtime(
                     )
                     page_errs: list[str] = []
                     webgl_errs: list[str] = []
-                    page.on("pageerror", lambda exc, errs=page_errs: errs.append(f"pageerror: {exc}"))
+                    def _on_pageerror(
+                        exc: Any,
+                        errs: list[str] = page_errs,
+                        target_name: str = tpath.name,
+                    ) -> None:
+                        stack = str(getattr(exc, "stack", "") or "")
+                        loc = ""
+                        best_match: tuple[str, str] | None = None
+                        for st_line in stack.splitlines():
+                            m_loc = re.search(r":(\d+):(\d+)\)?$", st_line.strip())
+                            if m_loc:
+                                cand = (m_loc.group(1), m_loc.group(2))
+                                if target_name in st_line or "file://" in st_line:
+                                    best_match = cand
+                                    break
+                                if best_match is None:
+                                    best_match = cand
+                        if best_match is not None:
+                            loc = f" (L{best_match[0]}:{best_match[1]})"
+                        errs.append(f"pageerror: {exc}{loc}")
+
+                    page.on("pageerror", _on_pageerror)
 
                     def _on_console(
                         msg: Any,

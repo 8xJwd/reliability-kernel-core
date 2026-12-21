@@ -1,4 +1,4 @@
-# <img src="docs/assets/icon.svg" width="36" align="absmiddle" alt="reliability-kernel-core icon" /> `reliability-kernel-core` (`v1.0.0`)
+# <img src="docs/assets/icon.svg" width="36" align="absmiddle" alt="reliability-kernel-core icon" /> `reliability-kernel-core` (`v1.0.1`)
 
 [![CI](https://github.com/8xJwd/reliability-kernel-core/actions/workflows/ci.yml/badge.svg)](https://github.com/8xJwd/reliability-kernel-core/actions/workflows/ci.yml)
 [![Author](https://img.shields.io/badge/Author-8xJwd-0ea5e9?style=flat-square&logo=github)](https://github.com/8xJwd)
@@ -24,7 +24,7 @@ Remove it anytime with `--uninstall`. Full options in [Quickstart](#quickstart-1
 
 ---
 
-## Core Capabilities (`v1.0.0`)
+## Core Capabilities (`v1.0.1`)
 
 1. **Deterministic Multi-Language Anti-Hallucination Engine ([`rk_ground.py`](.agents/skills/reliability-kernel/scripts/rk_ground.py))**:
    - **Code & Dependency Grounding (`--check-code --diff`)**: Validates Python AST syntax, relative/local module resolution, declared packages (`--strict-deps`), exported attributes, exact function signatures/keyword arguments with `difflib` suggestions, JS/TS relative imports **and named ES exports**, Go local `go.mod` packages, Rust non-inline `mod` + `use crate::` symbols, and **HTML↔JS DOM cross-grounding** (missing local assets, `<style>` CSS brace balance, and broken `getElementById`/`querySelector('#id')` targets).
@@ -32,12 +32,14 @@ Remove it anytime with `--uninstall`. Full options in [Quickstart](#quickstart-1
 2. **Surgical AST Context Slicer & Cost-First Hooks ([`rk_context.py`](.agents/skills/reliability-kernel/scripts/rk_context.py))**:
    - Replaces blind full-file reads with an incremental cached AST/HTML symbol index (`.rk/symbol_index.json`), budgeted task-ranked outlines (`--map --query "..." --budget 900`: **`374 / 45,378` tokens, `-99.18%`**), git-diff symbol slicing (`--changed`), exact symbol extraction (`--slice rk_gate.py:_strip_git_commit_msg`: **`332 / 42,989` tokens, `-99.23%`**), cumulative `.rk/cost_telemetry.json` tracking, automatic `[RK-COST]` unbounded-read nudges (`> 250` lines), and opt-in hard enforcement (`RK_STRICT_SLICE=1`).
    - **Resilient 3-tier patch applier** (`rk_context.apply_search_replace_blocks`): applies `SEARCH/REPLACE` repairs via `exact` → `whitespace_normalized` → unique `fuzzy_anchor` (`>= 0.88`) matching, so small indentation drift no longer silently drops a fix.
+   - **2-pass surgical error slicing (`rk_context.slice_error_context`)**: extracts only `L±15` around reported JS syntax/runtime line numbers (plus `const` declarations + reassignments for `Assignment to constant variable`), and prioritizes backface-culling / depth-sort lines for 3D visual bugs — slashing repair input from `~9,000` tokens down to `~400–730` tokens.
 3. **Fail-Closed Firewall, 3 Lean Oracles & 5-Pillar Judge**:
    - Standalone pre-tool hash verifier ([`rk_verify_gate.py`](.agents/skills/reliability-kernel/scripts/rk_verify_gate.py)) + multi-host firewall ([`rk_gate.py`](.agents/skills/reliability-kernel/scripts/rk_gate.py)) blocking `.env` reads, `~user` crashes/escapes, inline code bypasses, history-destroying `git`, SSRF, kernel tampering, and prompt injections ([`rk_discover.py`](.agents/skills/reliability-kernel/scripts/rk_discover.py)).
    - Three focused verification domains ([`rk_verify.py`](.agents/skills/reliability-kernel/scripts/rk_verify.py)): **`code`** (`pytest`/`mypy`/`ruff`/AST `--mutate`), **`ui`** (HTML/CSS/JS/DOM + duplicate IDs + optional headless Playwright **`--runtime`** oracle at `0 MB VRAM`, opt-in Stop via `RK_STOP_UI_RUNTIME=1`), and **`critical`** (secret scan + destructive diff + lockfile audit), scored `0–10` across **5 strict pillars** ([`rk_judge.py`](.agents/skills/reliability-kernel/scripts/rk_judge.py)).
    - **Low-friction `FAST_PATH`**: Analytical/review questions classify directly as `FAST_PATH` so Zero-Skip tracking (`rk_reqs.py`) does not nag on simple questions.
+   - **Locked verifiable contract (`.rk/contract.json` + `.rk/SPEC.md`)**: `rk_reqs.py --set-contract` writes a strict JSON contract (`allowed_paths`, `forbidden_paths`, `forbidden_patterns`, `required_symbols`) and auto-generates a compact human-readable `.rk/SPEC.md` (`<= 35` lines). Both files are tamper-locked by `rk_gate.py` and deterministically enforced against `git status`, regex patterns, and AST symbols before completion.
 4. **Hybrid Visual Perception (lean by default)**:
-   - `rk_verify.py --domain ui --runtime` only **blocks objective failures** (JS/WebGL errors, `gl.getError()`, blank or empty canvas, horizontal overflow, dead controls, WCAG contrast `< 3:1`). Framing and layout-structure checks are non-blocking warnings unless you opt in with **`--strict-ui`**.
+   - `rk_verify.py --domain ui --runtime` only **blocks objective failures** (JS/WebGL errors with extracted `stack` line/column numbers, `gl.getError()`, blank or empty canvas, horizontal overflow, dead controls, WCAG contrast `< 3:1` with gradient `background-clip: text` support). Framing and layout-structure checks are non-blocking warnings unless you opt in with **`--strict-ui`**.
    - A 0-VRAM **`scene_map`** (top/mid/bottom luminance, dark/bright subject ratios) flags unlit or black subjects on bright backdrops, and **`--capture <dir>`** saves rendered viewport PNGs so a multimodal host agent (or an optional vision critic) can inspect the real render.
 
 ---
@@ -61,7 +63,7 @@ Always-on prompt tax is **`894 B`** ([`AGENTS.md`](AGENTS.md) `561 B` + [`.agent
 
 ---
 
-## Verified Telemetry (`v1.0.0`)
+## Verified Telemetry (`v1.0.1`)
 
 | Metric | Result | Scope |
 | :--- | :--- | :--- |
@@ -69,26 +71,46 @@ Always-on prompt tax is **`894 B`** ([`AGENTS.md`](AGENTS.md) `561 B` + [`.agent
 | **Surgical Symbol Slice Cut** | **`332 / 42,989` tokens (`-99.23%`)** | `rk_context.py --slice ...rk_gate.py:_strip_git_commit_msg` |
 | **Repo Code Grounding** | **`GROUND_PASS · 0 hallucinations` (`291` checks)** | `rk_ground.py --check-code --brief` |
 | **Always-On Instruction Tax** | **`894 B`** (`AGENTS.md` + `rk-core.md`) | Strictly `<= 900 B` |
-| **Adversarial & Regression Suite** | **`859 passed, 0 failed, 0 skipped`** (`pytest`) | Plus `8/8` stdlib `unittest`, `11/11` `benchmark_ab` pillars |
-| **Static Types & Linting** | **`0` `mypy --strict` · `0` `ruff` errors** | Strict checks across `13` core stdlib Python files & tests |
+| **Adversarial & Regression Suite** | **`864 passed, 0 failed, 0 skipped`** (`pytest`) | Plus `8/8` stdlib `unittest`, `11/11` `benchmark_ab` pillars |
+| **Static Types & Linting** | **`0` `mypy --strict` · `0` `ruff` errors** | Strict checks across `11` core stdlib Python files & tests |
 | **Self-Judgment & Lockfile** | **`10.0 / 10` (`5` pillars) · `PASS` lockfile audit** | `rk_judge.py --strict-10` & `rk_discover.py --mode audit` |
 
-## Live A/B Stability Proof (3 independent runs per arm)
+## Live A/B Proof: Without Kernel vs With Kernel (Every Test)
 
-Same prompts, same files, no spoon-fed specs. Generator: `deepseek-v4.1-flash`. Every final render scored by a **blind** vision judge (`glm-5.3-flash`). The kernel arm used `rk_context` slices, `rk_verify --runtime --capture`, the 3-tier patcher, an optional vision critic (its cost is included below), and automatic rollback when a patch made things worse.
+Same prompts, same files, no spoon-fed specs. Generator: `deeprelay/deepseek-v4.1-flash-1214` (`$0.06/M` in, `$0.24/M` out). Every final visual render scored by a **blind** vision judge (`deeprelay/glm-5.3-flash`). In `v1.0.1`, the kernel arm uses `rk_context` (`repo_map`/`slice_targets`/`slice_error_context`), locked `.rk/contract.json` + `.rk/SPEC.md`, `rk_verify --runtime` (`strict_ui=False`), a strict VLM gate (**`0` VLM calls when deterministic JS/syntax checks fail**), the 3-tier patcher, and monotonic rollback.
 
-| Task | Without kernel | With kernel | Result |
+| Test | Without Kernel (Baseline) | With Kernel (`v1.0.1`) | Difference |
 | :--- | :--- | :--- | :--- |
-| **Multi-file code** (`settlement/processor.py`) | `3/3` pytest · `8,937` input tok · `$0.000690` | `3/3` pytest · **`979` input tok** · **`$0.000191`** | **`-89%` input tokens, `-72%` cost**, `0` hallucinations |
-| **Product landing page** (unreleased phone, specs only in `specs/`) | **`1/3`** visual pass (`6 · 8 · 5`/10) · live price math `2/3` | **`3/3`** visual pass (**`8 · 8 · 8`**/10) · live price math **`3/3`** | Vision critic caught a rear camera drawn on the front screen; patched to `8/10` |
-| **Hand-rolled 3D château** (no 3D library) | `2/3` pass (avg `5.0`/10) | `2/3` pass (avg `5.3`/10) | One JS crash auto-fixed (`1` → `8`/10), one broken patch rolled back; one run stayed broken |
+| **1. Multi-file Code** (`settlement/processor.py`) | `793` lines read · `8,937` in / `607` out · `$0.000682` · `pytest`/`mypy`/`ruff` PASS | **`40` lines read (`-95.0%`)** · **`1,164` in (`-87.0%`)** / `712` out · **`$0.000241`** · `contract LOCKED ✓` | **`-64.7%` cost**, `4/4` helpers, `0` hallucinations |
+| **2. Code Optimization** (`inventory/reconcile.py`, `O(n²) → O(n)`) | `584.4 ms` before → `4.8 ms` (`121.2×`) · `734` lines read · `49` SLOC · `$0.000607` | **`5.8 ms` (`99.9×`)** · **`65` lines read (`-91.1%`)** · **`37` SLOC** · **`$0.000169`** · `contract LOCKED ✓` | **`-72.2%` cost**, `CC 8 → 4`, shorter code matching existing signature |
+| **3. Product Landing Page** (`SOLARIS V9 Pro`, 3 runs) | **`1/3`** visual pass (`6 · 8 · 5`/10) · live price math `2/3` | **`3/3`** visual pass (**`8 · 8 · 8`**/10) · live price math **`3/3`** | Fixed rear-camera-on-front-screen bug; **`3/3` reliable math & UI** |
+| **4. 3D French Château** (3 runs, pure JS, `0` libs) | `3/3` pass (`8 · 7 · 7`/10) · `14,136` out tok · `$0.003407` | **`3/3` pass (`7 · 7 · 7`/10, 1 turn each)** · **`10,448` out tok** · **`$0.002819`** | **`-17.3%` vs Baseline** (**`-40.1%` vs `v1.0.0` `$0.004704`**), cheaper on every run |
+| **5. 2D Pure-Code Sunset** (3 runs, Canvas 2D, `0` images/CDNs) | **`3/3` pass (`8 · 8 · 8`/10)** · `7,949` out tok · **`$0.001928`** | `2/3` pass (`8 · 8 · 4`/10) · `9,696` out tok · `$0.002573` (`+33.5%`) | Honest: richer procedural code (`mulberry32`, `Float32Array` noise, `fbm`), caught `r3` `NaN` at `L263` with `728` repair tok & `$0` VLM; optional VLM adds cost on simple 1-file 2D |
+
+### 1. Multi-file Code Structure & Context (`settlement/processor.py`)
+
+![Multi-file code comparison without vs with kernel](docs/assets/code_settlement_compare.png)
+
+### 2. Code Optimization & Refactoring (`inventory/reconcile.py`, `O(n²) → O(n)`)
+
+![Code optimization comparison without vs with kernel](docs/assets/code_optimization_compare.png)
+
+### 3. Product Landing Page (`SOLARIS V9 Pro`, 3 runs)
 
 ![3-run smartphone stability matrix](docs/assets/stability_smartphone_3runs.png)
 
-<details>
-<summary>3D château matrix (honest: no clear win on raw hand-written 3D)</summary>
+### 4. 3D French Château (`chateau_3d.html`, 3 runs — `3/3` PASS, `-17.3%` cost)
 
-![3-run 3D chateau stability matrix](docs/assets/stability_chateau3d_3runs.png)
+![3-run 3D chateau v1.0.1 comparison](docs/assets/stability_chateau3d_3runs.png)
+
+### 5. 2D Pure-Code Sunset (`sunset_2d.html`, 3 runs — visual & code structure)
+
+![3-run 2D sunset visual comparison](docs/assets/sunset2d_3runs.png)
+
+<details>
+<summary>Pure-code 2D Sunset: side-by-side procedural JavaScript structure (Run 1)</summary>
+
+![Pure-code 2D sunset JavaScript structure comparison](docs/assets/sunset2d_code_compare.png)
 
 </details>
 
@@ -140,7 +162,7 @@ python install.py --target /path/to/your-project --uninstall
 | **[`rk_verify_gate.py`](.agents/skills/reliability-kernel/scripts/rk_verify_gate.py)** | Standalone pre-tool SHA-256 & lockfile integrity verifier | `--platform <host> --event pre_tool --check-only` |
 | **[`rk_discover.py`](.agents/skills/reliability-kernel/scripts/rk_discover.py)** | Supply-chain prompt-injection scanner & SHA-256 lockfile audit | `--mode audit\|lock\|bootstrap --scope workspace` |
 | **[`rk_gate.py`](.agents/skills/reliability-kernel/scripts/rk_gate.py)** | Fail-closed multi-host firewall, `[RK-COST]` & `[RK-GROUND]` hooks | `--platform <host> --event <phase>` |
-| **[`rk_reqs.py`](.agents/skills/reliability-kernel/scripts/rk_reqs.py)** | Verbatim Zero-Skip `REQ-01..N` requirement ledger | `--capture`, `--add`, `--resolve` |
+| **[`rk_reqs.py`](.agents/skills/reliability-kernel/scripts/rk_reqs.py)** | Verbatim Zero-Skip `REQ-01..N` ledger + locked `.rk/contract.json` & `.rk/SPEC.md` | `--set-contract`, `--verify-contract`, `--add`, `--resolve` |
 | **[`rk_router.py`](.agents/skills/reliability-kernel/scripts/rk_router.py)** | Lean 3-domain router (`code`, `ui`, `critical`) + `rk_context` map | `--preflight --query "..." --brief` |
 | **[`rk_verify.py`](.agents/skills/reliability-kernel/scripts/rk_verify.py)** | 3-domain deterministic oracles, `scene_map`, render capture & AST `--mutate` | `--domain ui --runtime --capture .rk/visual --brief` |
 | **[`rk_judge.py`](.agents/skills/reliability-kernel/scripts/rk_judge.py)** | 5-pillar strict workspace evaluator (`0–10`) + `fix_hints` | `--workspace . --strict-10 --brief` |

@@ -862,3 +862,37 @@ def test_ui_runtime_oracle_catches_webgl1_invalid_enum(tmp_path: Path) -> None:
     else:
         assert rt["passed"] is True
         assert rt.get("skipped") is True
+
+
+def test_ui_runtime_oracle_gradient_clipped_heading_no_false_wcag(tmp_path: Path) -> None:
+    ws = tmp_path / "grad_wcag"
+    ws.mkdir()
+    (ws / "grad.html").write_text(
+        "<!DOCTYPE html><html><head><meta name='viewport' content='width=device-width,initial-scale=1'>"
+        "<title>Gradient Text</title><style>"
+        "body{margin:0;padding:40px;background:#090b10;color:#f8fafc;}"
+        "h1{font-size:48px;background:linear-gradient(90deg,#f8fafc,#e2e8f0);"
+        "-webkit-background-clip:text;background-clip:text;color:transparent;"
+        "-webkit-text-fill-color:transparent;}"
+        "</style></head><body><h1>SOLARIS V9 Pro</h1><p>Flagship titanium phone.</p></body></html>",
+        encoding="utf-8",
+    )
+    (ws / "invisible.html").write_text(
+        "<!DOCTYPE html><html><head><meta name='viewport' content='width=device-width,initial-scale=1'>"
+        "<title>Low Contrast</title><style>"
+        "body{margin:0;padding:40px;background:#090b10;color:#f8fafc;}"
+        "h1{font-size:48px;color:#0b0e14;}"
+        "</style></head><body><h1>Hard To Read</h1><p>Details.</p></body></html>",
+        encoding="utf-8",
+    )
+    has_pw = importlib.util.find_spec("playwright") is not None
+    res_grad = rk_verify.verify_ui(ws, "grad.html", runtime=True, viewports=((1440, 900),))
+    rt_grad = next(c for c in res_grad["checks"] if str(c["cmd"]).startswith("ui_runtime_oracle"))
+    res_inv = rk_verify.verify_ui(ws, "invisible.html", runtime=True, viewports=((1440, 900),))
+    rt_inv = next(c for c in res_inv["checks"] if str(c["cmd"]).startswith("ui_runtime_oracle"))
+    if has_pw and not rt_grad.get("skipped"):
+        assert "Low WCAG contrast" not in "\n".join(rt_grad["issues"])
+        assert "Low WCAG contrast" in "\n".join(rt_inv["issues"])
+    else:
+        assert rt_grad["passed"] is True
+        assert rt_inv["passed"] is True

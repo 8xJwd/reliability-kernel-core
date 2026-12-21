@@ -492,3 +492,73 @@ def test_fast_path_analytical_questions_skip_zero_skip_nag(tmp_path: Path) -> No
     assert any("devicePixelRatio" in item for item in r_site["quality_rubric"])
     assert any("--strict-ui" in item for item in r_site["quality_rubric"])
     assert len(json.dumps(rk_router._compact_cli_view("Build flagship smartphone web landing page", r_site))) < 1500
+
+
+def test_locked_contract_spec_md_and_deterministic_enforcement(tmp_path: Path) -> None:
+    import rk_gate  # type: ignore[import-not-found]
+    import rk_reqs  # type: ignore[import-not-found]
+
+    ws = tmp_path / "contract_ws"
+    (ws / "src").mkdir(parents=True)
+    (ws / "tests").mkdir(parents=True)
+    (ws / ".rk").mkdir(parents=True)
+    (ws / "src" / "app.py").write_text(
+        "def compute_total(amount: int) -> int:\n    return amount\n",
+        encoding="utf-8",
+        newline="\n",
+    )
+    rk_reqs.capture_prompt(ws, "Implement compute_total in src/app.py without external URLs", mode="SLOW_PATH")
+    rk_reqs.add_requirement(ws, "feature", "Export compute_total")
+    rk_reqs.resolve_requirement(ws, "REQ-01", "verified", "Added compute_total")
+
+    doc = rk_reqs.set_contract(
+        ws,
+        goal="Implement compute_total cleanly without external CDNs or touching tests/",
+        allowed_paths=["src/app.py"],
+        forbidden_paths=["tests/", "config/prod.json"],
+        forbidden_patterns=[r"https?://"],
+        required_symbols=["src/app.py:compute_total"],
+    )
+    assert doc["locked"] is True
+    assert rk_reqs.contract_path(ws).is_file()
+    spec_p = rk_reqs.spec_md_path(ws)
+    assert spec_p.is_file()
+    spec_lines = spec_p.read_text(encoding="utf-8").splitlines()
+    assert len(spec_lines) <= 35
+    assert "LOCKED" in spec_lines[2]
+    assert "compute_total" in "\n".join(spec_lines)
+
+    # Pass case: respects allowed_paths, forbidden_paths, forbidden_patterns, required_symbols
+    ok_res = rk_reqs.verify_contract(ws, changed_files=["src/app.py"])
+    assert ok_res["passed"] is True
+    assert ok_res["violations"] == []
+
+    # Violation 1 & 2: out-of-scope file + forbidden path edit
+    bad_scope = rk_reqs.verify_contract(ws, changed_files=["src/app.py", "tests/test_a.py", "other.py"])
+    assert bad_scope["passed"] is False
+    v_joined = "\n".join(bad_scope["violations"])
+    assert "Forbidden path modified: 'tests/test_a.py'" in v_joined
+    assert "Out-of-scope path modified" in v_joined
+
+    # Violation 3: forbidden pattern introduced
+    (ws / "src" / "app.py").write_text(
+        "# https://cdn.example.com/lib.js\ndef compute_total(amount: int) -> int:\n    return amount\n",
+        encoding="utf-8",
+        newline="\n",
+    )
+    bad_pat = rk_reqs.verify_contract(ws, changed_files=["src/app.py"])
+    assert bad_pat["passed"] is False
+    assert any("Forbidden pattern" in v for v in bad_pat["violations"])
+
+    # Violation 4: required symbol removed
+    (ws / "src" / "app.py").write_text("def other_fn() -> int:\n    return 0\n", encoding="utf-8", newline="\n")
+    bad_sym = rk_reqs.verify_contract(ws, changed_files=["src/app.py"])
+    assert bad_sym["passed"] is False
+    assert any("Required symbol missing" in v for v in bad_sym["violations"])
+
+    # Shell tamper on .rk/contract.json and .rk/SPEC.md blocked by rk_gate
+    for cmd in ("rm .rk/contract.json", "echo '{}' > .rk/contract.json", "rm .rk/SPEC.md", "echo x > .rk/SPEC.md"):
+        dec, _reason = rk_gate.evaluate_pre_tool(
+            "claude", {"tool_name": "Bash", "tool_input": {"command": cmd}}, ws
+        )
+        assert dec == "deny", f"Expected deny for: {cmd}"

@@ -429,6 +429,8 @@ KERNEL_PROTECTED_FILES: list[str] = [
     ".rk/KERNEL_TAMPERED",
     ".rk/feature_list.json",
     ".rk/requirements.json",
+    ".rk/contract.json",
+    ".rk/SPEC.md",
     ".rk/last_verify.json",
 ]
 

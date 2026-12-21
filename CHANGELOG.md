@@ -4,6 +4,23 @@ All notable changes to **`reliability-kernel-core`** are documented in this file
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.1] - 2026-12-21
+
+### Added
+- **Locked Verifiable Contract (`.rk/contract.json` + auto-generated `.rk/SPEC.md`)**:
+  - `rk_reqs.py` adds `set_contract()`, `render_spec_md()` (strictly `<= 35` lines read-only human summary), and `verify_contract()` enforcing `allowed_paths`, `forbidden_paths`, `forbidden_patterns`, and AST/regex `required_symbols` against real `git status` changes.
+  - `rk_reqs.py` CLI adds `--set-contract`, `--allowed-paths`, `--forbidden-paths`, `--forbidden-patterns`, `--required-symbols`, `--verify-contract`, `--changed-files`, `--render-spec`, and `--brief`.
+  - `rk_gate.py` adds `contract.json` and `SPEC.md` to `INTEGRITY_LOCK_PATTERNS`, blocking direct Write/Edit/Shell tampering.
+- **2-Pass Surgical Error Slicing (`rk_context.slice_error_context`)**:
+  - Extracts only `L±15` around reported JS syntax/runtime line numbers (plus `const` declarations & reassignments for `Assignment to constant variable`), and runs a priority pass for 3D backface-culling / depth-sort lines (`backface`, `cull`, `area`, `.sort()`, `z-sort`, `project()`), cutting repair input from `~9,000` tokens down to `~400–730` tokens.
+- **Full A/B Visual Benchmarks (`docs/assets/`)**:
+  - Added side-by-side comparison boards covering multi-file code (`settlement/processor.py`), `O(n²) → O(n)` optimization (`inventory/reconcile.py`), 3D Château v2 (`3/3` PASS, `-17.3%` cost vs Baseline, `-40.1%` vs `v1.0.0`), and pure-code 2D Sunset (`sunset2d_3runs.png` + `sunset2d_code_compare.png`).
+
+### Fixed
+- **`rk_verify.py` runtime JS error line extraction**: `pageerror` handler now extracts line/column numbers from `err.stack` (`(Lline:col)`) so repairs target the exact failing line immediately.
+- **`rk_verify.py` WCAG `background-clip: text` false positive**: skips an element's own text-clipped gradient in `effectiveBg()` and evaluates the gradient foreground against the parent backdrop instead of falsely flagging `1:1` contrast.
+- **`rk_router.py` procedural concision**: refined `UI_RUBRIC` (still 3 neutral lines) to encourage concise reusable procedural helpers and avoid 16k-token truncation and bloated 3D output.
+
 ## [1.0.0] - 2026-12-20
 
 ### Initial Clean `v1.0.0` Release (Anti-Hallucination + Token Cost + Fail-Closed Firewall)

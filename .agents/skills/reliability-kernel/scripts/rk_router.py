@@ -88,7 +88,7 @@ _GENERIC_STOPWORDS = {
 }
 
 UI_RUBRIC: list[str] = [
-    "Implement every user-requested visual and interactive feature freely without invented boilerplate; avoid runtime/WebGL errors, scale <canvas> via devicePixelRatio, and verify upright Y-axis projection for 3D.",
+    "Implement every user-requested visual and interactive feature using concise reusable procedural helpers (e.g. parametric builders ~450-650 lines total, avoiding copy-pasted vertex/DOM blocks or token truncation); avoid runtime/WebGL errors, scale <canvas> via devicePixelRatio, and verify upright Y-axis projection for 3D.",
     "Ensure readable WCAG contrast, 0px horizontal overflow across desktop & mobile, unique DOM IDs, and working interactive controls.",
     "Verify with rk_verify.py --domain ui --runtime --capture .rk/visual --brief (add --strict-ui for layout/framing gates); inspect captured PNG or scene_map and patch minimally on failure.",
 ]

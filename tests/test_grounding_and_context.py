@@ -600,3 +600,46 @@ def test_resilient_patch_applier_three_tiers() -> None:
         out3, [("nonexistent_selector { display: none; }", "body { margin: 0; }")]
     )
     assert rec4 == [] and out4 == out3
+
+
+def test_slice_error_context_syntax_and_const_reassignment() -> None:
+    lines = [f"const helper_{i} = {i};" for i in range(1, 601)]
+    lines[155] = "pushFace([[-KX, R Y0=RY0, KZ]]); // syntax bug"
+    doc = "\n".join(lines)
+
+    sl_syntax = rk_context.slice_error_context(
+        doc,
+        ["JS syntax error in <script> #1: tmp.js:156 | Unexpected identifier 'Y0'"],
+        max_lines=160,
+    )
+    sl_lines = [ln for ln in sl_syntax.splitlines() if ln.startswith("L")]
+    assert len(sl_lines) <= 40
+    assert "L156:" in sl_syntax
+    assert "L1:" not in sl_syntax
+    assert "L500:" not in sl_syntax
+
+    # Runtime Assignment to constant variable without explicit line number
+    lines2 = [f"// filler line {i}" for i in range(1, 601)]
+    lines2[49] = "const totalFaces = 0;"
+    lines2[419] = "totalFaces = 42;"
+    doc2 = "\n".join(lines2)
+    sl_const = rk_context.slice_error_context(
+        doc2,
+        ["Runtime JS error at 1280x800: pageerror: Assignment to constant variable."],
+        max_lines=160,
+    )
+    assert "L50: const totalFaces = 0;" in sl_const
+    assert "L420: totalFaces = 42;" in sl_const
+    assert len([ln for ln in sl_const.splitlines() if ln.startswith("L")]) <= 40
+
+    # Visual/VLM defect stays strictly capped at max_lines and captures backface culling
+    lines3 = ["function drawScene() { return 1; }" if i % 40 == 0 else f"const v{i} = {i};" for i in range(1, 601)]
+    lines3[299] = "    if (area > 0) continue; // backface cull"
+    doc3 = "\n".join(lines3)
+    sl_vis = rk_context.slice_error_context(
+        doc3,
+        ["[VLM visual defect] Castle occluded and missing faces, water plane slices facade"],
+        max_lines=120,
+    )
+    assert len([ln for ln in sl_vis.splitlines() if ln.startswith("L")]) <= 120
+    assert "L300:" in sl_vis and "area > 0" in sl_vis

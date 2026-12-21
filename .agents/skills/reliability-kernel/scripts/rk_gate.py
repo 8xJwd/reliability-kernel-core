@@ -79,8 +79,8 @@ SECRET_PATH_PATTERNS = re.compile(
 
 INTEGRITY_LOCK_PATTERNS = re.compile(
     r"(^|/)\.rk/(?:capabilities(?:\.local)?\.lock\.json|feature_list\.json|"
-    r"requirements\.json|last_verify\.json|stop_verify\.json|stop_loop\.json|"
-    r"capabilities\.manifest\.json|KERNEL_TAMPERED)$",
+    r"requirements\.json|contract\.json|SPEC\.md|last_verify\.json|"
+    r"stop_verify\.json|stop_loop\.json|capabilities\.manifest\.json|KERNEL_TAMPERED)$",
     re.IGNORECASE,
 )
 
