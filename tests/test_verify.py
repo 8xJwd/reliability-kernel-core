@@ -896,3 +896,43 @@ def test_ui_runtime_oracle_gradient_clipped_heading_no_false_wcag(tmp_path: Path
     else:
         assert rt_grad["passed"] is True
         assert rt_inv["passed"] is True
+
+
+def test_canvas_analyzer_detects_abrupt_vertical_cliff_cut() -> None:
+    w, h = 160, 100
+    # 1. Abrupt 90-degree black cliff wall at x == 70 across lower half
+    buf_wall = bytearray(w * h * 4)
+    for y in range(h):
+        for x in range(w):
+            i = (y * w + x) * 4
+            if y < 55:
+                # Warm bright sky with subtle horizontal gradient
+                buf_wall[i : i + 4] = bytes((220, 120 + (y % 60), 80 + (x % 40), 255))
+            elif x < 70:
+                buf_wall[i : i + 4] = bytes((10, 10, 14, 255))
+            else:
+                buf_wall[i : i + 4] = bytes((210, 140, 90 + (x % 20), 255))
+
+    m_wall, _iss_def, warn_def = rk_verify._analyze_canvas_pixels(bytes(buf_wall), w, h, strict_ui=False)
+    assert m_wall["lower_vert_cut_pct"] >= 62.0
+    assert any("vertical dark cutoff" in wn for wn in warn_def)
+
+    _m_strict, iss_strict, _w_strict = rk_verify._analyze_canvas_pixels(bytes(buf_wall), w, h, strict_ui=True)
+    assert any("vertical dark cutoff" in iss for iss in iss_strict)
+
+    # 2. Smoothly sloped shoreline across 0..W -> zero abrupt vertical cliff cut
+    buf_slope = bytearray(w * h * 4)
+    for y in range(h):
+        for x in range(w):
+            i = (y * w + x) * 4
+            shore_y = 60 + int(38 * x / max(1, w - 1))
+            if y < 55:
+                buf_slope[i : i + 4] = bytes((220, 120 + (y % 60), 80 + (x % 40), 255))
+            elif y >= shore_y:
+                buf_slope[i : i + 4] = bytes((12, 12, 18, 255))
+            else:
+                buf_slope[i : i + 4] = bytes((210, 140, 90 + (x % 20), 255))
+
+    m_slope, iss_slope, warn_slope = rk_verify._analyze_canvas_pixels(bytes(buf_slope), w, h, strict_ui=True)
+    assert m_slope["lower_vert_cut_pct"] < 30.0
+    assert not any("vertical dark cutoff" in msg for msg in iss_slope + warn_slope)

@@ -865,6 +865,38 @@ def record_cost_saving(
     return doc
 
 
+def summarize_savings(workspace: Path) -> dict[str, Any]:
+    """Summarize cumulative token & USD ROI from .rk/cost_telemetry.json."""
+    telem_path = workspace.resolve() / ".rk" / "cost_telemetry.json"
+    calls = full_tok = sliced_tok = saved_tok = 0
+    if telem_path.is_file():
+        try:
+            old = json.loads(telem_path.read_text(encoding="utf-8"))
+            if isinstance(old, dict):
+                calls = int(old.get("calls") or 0)
+                full_tok = int(old.get("full_tokens") or 0)
+                sliced_tok = int(old.get("sliced_tokens") or 0)
+                saved_tok = int(old.get("tokens_saved") or max(0, full_tok - sliced_tok))
+        except (ValueError, OSError):
+            pass
+    pct = round(saved_tok * 100.0 / full_tok, 2) if full_tok > 0 else 0.0
+    m = saved_tok / 1_000_000.0
+    return {
+        "schema_version": SCHEMA_VERSION,
+        "calls": calls,
+        "full_tokens": full_tok,
+        "sliced_tokens": sliced_tok,
+        "tokens_saved": saved_tok,
+        "reduction_pct": pct,
+        "est_usd_saved": {
+            "deepseek_flash": round(m * 0.06, 4),
+            "gpt4o": round(m * 2.50, 4),
+            "claude_sonnet": round(m * 3.00, 4),
+            "claude_opus": round(m * 15.00, 4),
+        },
+    }
+
+
 def _query_terms(query: str) -> list[str]:
     toks = re.findall(r"[a-zA-Z0-9_]{2,}", query.lower())
     seen: set[str] = set()
@@ -1448,6 +1480,15 @@ def slice_error_context(
     if is_syntax_or_runtime:
         if "assignment to constant" in low:
             wanted.update(_find_const_reassignments(lines))
+        if any(tok in low for tok in ("nan", "could not be parsed as a color", "addcolorstop")):
+            color_rx = re.compile(
+                r"(?:function\s+|const\s+|let\s+)(?:mix\w*|lerp\w*|rgb\w*|hsl\w*|color\w*|palette\w*)\s*[=(]",
+                re.IGNORECASE,
+            )
+            for idx, ln in enumerate(lines, start=1):
+                if color_rx.search(ln):
+                    for k in range(max(1, idx - 2), min(n, idx + 6) + 1):
+                        wanted.add(k)
         if wanted:
             selected = sorted(wanted)[:max_lines]
             return _format_numbered_lines(lines, selected)
@@ -1458,6 +1499,9 @@ def slice_error_context(
     if any(k in low for k in ("upside", "invert", "float", "ground", "water", "moat", "occlud", "slice", "edge-on", "wedge", "sliver", "missing", "tiny", "angle", "camera", "clip", "margin")):
         high_patterns.extend([r"backface", r"cull", r"area\s*[<>]", r"\.sort\s*\(", r"z-?sort", r"function\s+project\s*\("])
         patterns.extend([r"worldToCam", r"lookAt", r"pitch", r"elev", r"cam\s*[:=]", r"water", r"moat", r"terrace", r"depth"])
+    if any(k in low for k in ("float", "lighthouse", "tree", "pine", "cliff", "rock", "cloud", "sun", "water", "reflect", "shimmer", "ground")):
+        high_patterns.extend([r"cliff|terrain|island|lighthouse|pine|cloud|reflect|shimmer"])
+        patterns.extend([r"function\s+draw\w*\s*\(", r"rock|tree|sun|water"])
     if any(k in low for k in ("contrast", "wcag", "transparent", "headline", "text", "h1", "cta")):
         patterns.extend([r"<h1", r"h1\s*\{", r"color\s*:", r"text-fill-color", r"background-clip", r"opacity"])
     if any(k in low for k in ("black", "unlit", "dark", "shadow", "light", "normal", "shade", "sun")):
@@ -1511,6 +1555,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--deps", action="store_true", help="List declared dependencies & local modules.")
     parser.add_argument("--changed", action="store_true", help="Slice only symbols/lines touched in git diff.")
     parser.add_argument("--rebuild", action="store_true", help="Force rebuild of .rk/symbol_index.json.")
+    parser.add_argument("--savings", action="store_true", help="Show cumulative token & USD ROI from .rk/cost_telemetry.json.")
     parser.add_argument("--brief", action="store_true", help="Emit ultra-compact text output to save tokens.")
     args = parser.parse_args(argv)
 
@@ -1518,6 +1563,19 @@ def main(argv: list[str] | None = None) -> int:
     if not ws.is_dir():
         print(json.dumps({"status": "FAIL", "error": f"Workspace not found: {ws}"}))
         return 2
+
+    if args.savings:
+        sav = summarize_savings(ws)
+        if args.brief:
+            u = sav["est_usd_saved"]
+            print(
+                f"SAVINGS calls={sav['calls']} saved={sav['tokens_saved']}/{sav['full_tokens']} tok "
+                f"(-{sav['reduction_pct']}%) | ~${u['deepseek_flash']:.4f} DeepSeek · "
+                f"~${u['claude_sonnet']:.4f} Sonnet · ~${u['claude_opus']:.4f} Opus"
+            )
+        else:
+            print(json.dumps(sav, indent=2, ensure_ascii=False))
+        return 0
 
     if args.rebuild:
         idx = build_index(ws, force=True)

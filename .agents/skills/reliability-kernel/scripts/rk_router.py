@@ -57,13 +57,14 @@ _CRITICAL_TARGETS = {
 }
 
 _FAST_INTENT_CUES = {
-    "analyse", "analyser", "analyze", "combien", "comment", "compare",
-    "comparer", "comprendre", "comprends", "decrire", "decris", "define",
-    "definis", "describe", "detail", "details", "explain", "explique",
-    "expliquer", "haiku", "histoire", "how", "montre", "montrer",
-    "overview", "poem", "poeme", "pourquoi", "question", "questions",
-    "resume", "resumer", "review", "story", "summarize", "traduis",
-    "translate", "what", "why",
+    "analyse", "analyser", "analyze", "avis", "bilan", "combien", "comment",
+    "compare", "comparer", "comprendre", "comprends", "cost", "cout", "coût",
+    "decrire", "decris", "define", "definis", "describe", "detail", "details",
+    "equilibre", "équilibre", "explain", "explique", "expliquer", "feedback",
+    "haiku", "histoire", "how", "montre", "montrer", "opinion", "overview",
+    "poem", "poeme", "pourquoi", "question", "questions", "rentable",
+    "rentabilite", "rentabilité", "resume", "resumer", "review", "roi",
+    "story", "summarize", "traduis", "translate", "verdict", "what", "why",
 }
 
 _ACTION_CUES = {
@@ -88,7 +89,7 @@ _GENERIC_STOPWORDS = {
 }
 
 UI_RUBRIC: list[str] = [
-    "Implement every user-requested visual and interactive feature using concise reusable procedural helpers (e.g. parametric builders ~450-650 lines total, avoiding copy-pasted vertex/DOM blocks or token truncation); avoid runtime/WebGL errors, scale <canvas> via devicePixelRatio, and verify upright Y-axis projection for 3D.",
+    "Use concise reusable helpers (~380-480 lines); anchor grounded bases to supporting terrain across 0..W or tapered to H (no floating objects or 90-degree vertical cuts); favor smooth bezier curves over bubble clusters with 3-plane depth around a focal light; scale <canvas> via devicePixelRatio and keep Y-up 3D.",
     "Ensure readable WCAG contrast, 0px horizontal overflow across desktop & mobile, unique DOM IDs, and working interactive controls.",
     "Verify with rk_verify.py --domain ui --runtime --capture .rk/visual --brief (add --strict-ui for layout/framing gates); inspect captured PNG or scene_map and patch minimally on failure.",
 ]

@@ -677,6 +677,22 @@ def _analyze_canvas_pixels(
                 mid_bright += 1
     mid_dark_pct = round(mid_dark * 100.0 / max(1, mid_px), 1)
     mid_bright_pct = round(mid_bright * 100.0 / max(1, mid_px), 1)
+    low_y0 = int(sh * 0.55)
+    low_y1 = max(low_y0 + 1, int(sh * 0.95))
+    low_x0 = max(1, int(sw * 0.12))
+    low_x1 = min(sw - 1, int(sw * 0.88))
+    lower_rows = max(1, low_y1 - low_y0)
+    max_col_hits = 0
+    for x in range(low_x0, low_x1):
+        hits = 0
+        for y in range(low_y0, low_y1):
+            la = lums[y * sw + x]
+            lb = lums[y * sw + x - 1]
+            if abs(la - lb) > 42.0 and min(la, lb) < 28.0:
+                hits += 1
+        if hits > max_col_hits:
+            max_col_hits = hits
+    lower_vert_cut_pct = round(max_col_hits * 100.0 / lower_rows, 1)
     scene_map: dict[str, float] = {
         "top_luma": top_luma,
         "mid_luma": mid_luma,
@@ -695,6 +711,7 @@ def _analyze_canvas_pixels(
         "mid_edge_pct": mid_edge_pct,
         "top_to_mid": top_to_mid,
         "side_to_mid": side_to_mid,
+        "lower_vert_cut_pct": lower_vert_cut_pct,
         "scene_map": scene_map,
     }
     issues: list[str] = []
@@ -746,6 +763,19 @@ def _analyze_canvas_pixels(
                 f"mid_dark_pct={mid_dark_pct}%) — check face lighting normals or ambient light."
             )
             (issues if strict_ui else warnings).append(unlit_msg)
+        if top_luma > 80.0 and bot_luma < 12.0:
+            bot_msg = (
+                f"Bottom canvas band is pitch-black/unrendered (top_luma={top_luma}, "
+                f"bot_luma={bot_luma}) — check water/ground rendering or color NaN errors."
+            )
+            (issues if strict_ui else warnings).append(bot_msg)
+        if lower_vert_cut_pct >= 62.0:
+            vcut_msg = (
+                f"Abrupt 90-degree vertical dark cutoff in lower canvas "
+                f"(lower_vert_cut_pct={lower_vert_cut_pct}%) — taper foreground landmasses "
+                "smoothly across 0..W or down to H instead of dropping vertically from the horizon."
+            )
+            (issues if strict_ui else warnings).append(vcut_msg)
     return metrics, issues, warnings
 
 

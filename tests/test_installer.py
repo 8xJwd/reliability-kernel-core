@@ -477,3 +477,44 @@ def test_v02_installer_doctor_healthy_and_degraded(tmp_path: Path) -> None:
     assert doc_bad["overall_status"] == "DEGRADED"
     assert doc_bad["lockfile_audit"]["lf_ok"] is False
     assert doc_bad["recommendations"]
+
+
+def test_install_profile_eco_status_and_uninstall(tmp_path: Path) -> None:
+    ws = tmp_path / "profile_ws"
+    p_in = subprocess.run(
+        [
+            sys.executable,
+            str(REPO_ROOT / "install.py"),
+            "--target",
+            str(ws),
+            "--platforms",
+            "claude",
+            "--profile",
+            "eco",
+        ],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=True,
+    )
+    in_doc = json.loads(p_in.stdout)
+    assert in_doc["profile"] == "eco"
+    assert (ws / ".rk" / "profile.json").is_file()
+
+    p_st = subprocess.run(
+        [sys.executable, str(REPO_ROOT / "install.py"), "--target", str(ws), "--status"],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=True,
+    )
+    assert json.loads(p_st.stdout)["profile"] == "eco"
+
+    subprocess.run(
+        [sys.executable, str(REPO_ROOT / "install.py"), "--target", str(ws), "--uninstall"],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=True,
+    )
+    assert not (ws / ".rk" / "profile.json").exists()

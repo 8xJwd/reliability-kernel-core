@@ -468,6 +468,8 @@ def test_fast_path_analytical_questions_skip_zero_skip_nag(tmp_path: Path) -> No
         "le soucis c'est que les résultats visuels ne sont pas concluants, j'aimerais une analyse pour cela",
         "explique moi en detail le projet pour que je vois la ou ca ne vas pas",
         "compare both approaches and explain why",
+        "quel est ton avis sur le coût et l'équilibre rentable ?",
+        "what is the cost ROI opinion?",
     ):
         domain, mode, _ = rk_router.classify(q)
         assert mode == "FAST_PATH", (q, domain, mode)

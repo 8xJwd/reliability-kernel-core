@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from tests._kernel_helpers import REPO_ROOT, SCRIPTS_DIR
+from tests._kernel_helpers import REPO_ROOT, SCRIPTS_DIR, run_py
 
 if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
@@ -643,3 +643,34 @@ def test_slice_error_context_syntax_and_const_reassignment() -> None:
     )
     assert len([ln for ln in sl_vis.splitlines() if ln.startswith("L")]) <= 120
     assert "L300:" in sl_vis and "area > 0" in sl_vis
+
+    # Color NaN runtime error pulls both failing line AND color helper definition
+    lines4 = [f"// line {i}" for i in range(1, 501)]
+    lines4[24] = "const mixRGB = (a, b, t) => [a[0] + (b[0] - a[0]) * t];"
+    lines4[262] = "grad.addColorStop(0.5, rgb(mixRGB(c1, c2)));"
+    doc4 = "\n".join(lines4)
+    sl_nan = rk_context.slice_error_context(
+        doc4,
+        ["Runtime JS error: pageerror: Failed to execute 'addColorStop' on 'CanvasGradient': 'rgb(NaN,49,41)' (L263:7)"],
+        max_lines=160,
+    )
+    assert "L263:" in sl_nan and "L25:" in sl_nan and "mixRGB" in sl_nan
+    assert len([ln for ln in sl_nan.splitlines() if ln.startswith("L")]) <= 60
+
+
+def test_context_summarize_savings_and_cli_brief(tmp_path: Path) -> None:
+    ws = tmp_path / "sav_ws"
+    (ws / ".rk").mkdir(parents=True)
+    rk_context.record_cost_saving(ws, "map", 45_000, 500)
+    rk_context.record_cost_saving(ws, "slice", 5_500, 500)
+    sav = rk_context.summarize_savings(ws)
+    assert sav["calls"] == 2
+    assert sav["full_tokens"] == 50_500
+    assert sav["sliced_tokens"] == 1_000
+    assert sav["tokens_saved"] == 49_500
+    assert sav["reduction_pct"] == 98.02
+    assert sav["est_usd_saved"]["claude_sonnet"] > sav["est_usd_saved"]["deepseek_flash"]
+    p = run_py("rk_context.py", ["--workspace", str(ws), "--savings", "--brief"])
+    assert p.returncode == 0
+    assert "SAVINGS calls=2 saved=49500/50500 tok" in p.stdout
+    assert "Sonnet" in p.stdout and "Opus" in p.stdout

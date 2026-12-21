@@ -62,6 +62,7 @@ RK_GITIGNORE_ENTRIES: list[str] = [
     ".rk/judge_report.json",
     ".rk/symbol_index.json",
     ".rk/cost_telemetry.json",
+    ".rk/profile.json",
     ".rk/KERNEL_TAMPERED",
     ".agents/.rk/",
 ]
@@ -404,8 +405,21 @@ def status_kernel(target: Path) -> dict[str, Any]:
         "lock_present": (target / ".rk" / "capabilities.lock.json").is_file(),
         "verify_receipt_present": (target / ".rk" / "last_verify.json").is_file(),
         "judge_report_present": (target / ".rk" / "judge_report.json").is_file(),
+        "profile": _read_profile(target),
         "lessons_count": lessons_count,
     }
+
+
+def _read_profile(target: Path) -> str:
+    pf = target / ".rk" / "profile.json"
+    if not pf.is_file():
+        return "balanced"
+    try:
+        doc = json.loads(pf.read_text(encoding="utf-8"))
+        val = str(doc.get("profile", "balanced")).strip().lower() if isinstance(doc, dict) else "balanced"
+        return val if val in ("eco", "balanced", "strict") else "balanced"
+    except Exception:
+        return "balanced"
 
 
 def _collect_kernel_lock_targets(target: Path) -> list[Path]:
@@ -447,7 +461,11 @@ def install_kernel(
     force: bool = False,
     update: bool = False,
     lock_readonly: bool = True,
+    profile: str = "balanced",
 ) -> dict[str, Any]:
+    norm_profile = profile.strip().lower()
+    if norm_profile not in ("eco", "balanced", "strict"):
+        raise ValueError(f"Invalid profile '{profile}'; expected eco, balanced, or strict.")
     target = target.resolve()
     if not target.exists() and not dry_run:
         target.mkdir(parents=True, exist_ok=True)
@@ -672,11 +690,22 @@ def install_kernel(
         if lock_readonly and proc.returncode == 0:
             _set_paths_readonly(_collect_kernel_lock_targets(target), readonly=True)
 
+    if not dry_run:
+        pf = target / ".rk" / "profile.json"
+        pf.parent.mkdir(parents=True, exist_ok=True)
+        pf.write_text(
+            json.dumps({"schema_version": "1.0.0", "profile": norm_profile}, indent=2) + "\n",
+            encoding="utf-8",
+            newline="\n",
+        )
+        installed.append(".rk/profile.json")
+
     return {
         "status": "dry_run" if dry_run else ("updated" if update else "ok"),
         "version": "1.0.0",
         "target": target.name,
         "python_cmd": py_cmd,
+        "profile": norm_profile,
         "installed": installed,
         "skipped": skipped,
         "agents_md": agents_status,
@@ -939,6 +968,7 @@ def uninstall_kernel(target: Path, dry_run: bool = False) -> dict[str, Any]:
             "judge_report.json",
             "symbol_index.json",
             "cost_telemetry.json",
+            "profile.json",
             "KERNEL_TAMPERED",
         }
         if not dry_run:
@@ -1145,6 +1175,12 @@ def main() -> int:
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--force", action="store_true", help="Overwrite existing hook/config files")
     parser.add_argument(
+        "--profile",
+        choices=("eco", "balanced", "strict"),
+        default="balanced",
+        help="Efficiency/rigor profile stored in .rk/profile.json (default: balanced)",
+    )
+    parser.add_argument(
         "--lock-readonly",
         dest="lock_readonly",
         action="store_true",
@@ -1202,6 +1238,7 @@ def main() -> int:
         force=args.force,
         update=args.update,
         lock_readonly=args.lock_readonly,
+        profile=args.profile,
     )
     print(json.dumps(res, indent=2, ensure_ascii=False))
     return 0 if res["lock_status"] in ("PASS", "dry_run") else 1

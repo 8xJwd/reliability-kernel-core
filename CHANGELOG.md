@@ -4,6 +4,26 @@ All notable changes to **`reliability-kernel-core`** are documented in this file
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.1.0] - 2026-12-21
+
+### Added
+- **User ROI Profiles (`--profile eco | balanced | strict`)**:
+  - `install.py` adds `--profile` (default `balanced`), writes tamper-locked `.rk/profile.json`, displays the active profile in `--doctor` / `--status`, and removes it cleanly on `--uninstall`.
+  - `rk_gate.py` adds `.rk/profile.json` to `INTEGRITY_LOCK_PATTERNS`, automatically enforcing strict bounded reads with inline symbol outlines (`top 8 symbols + line ranges`) under `--profile eco`.
+- **One-Line Multi-Model Savings Report (`rk_context.py --savings --brief`)**:
+  - Added `summarize_savings()` and CLI `--savings` flag summarizing cumulative saved tokens and estimated USD savings across DeepSeek (`$0.06/M`), GPT-4o (`$2.50/M`), Sonnet (`$3.00/M`), and Opus (`$15.00/M`).
+- **0-VRAM 2D Grounding & Dark-Band Detectors (`rk_verify.py`)**:
+  - Added `bot_luma < 12.0` (when `top_luma > 80.0`) dark-bottom-band detection and `lower_vert_cut_pct` abrupt 90° vertical-wall detector (`>= 62.0%` warning / `strict_ui` error) on canvas renders at `$0` VLM cost.
+- **Improved 2D Sunset Profitability & Visual Grounding (`v4` Benchmark)**:
+  - Refined `rk_router.py` `UI_RUBRIC` line 1 (concise reusable helpers, grounded terrain anchors across `0..W` or tapered to `H`, smooth bezier clouds, 3-plane depth, `devicePixelRatio`, Y-up 3D) while keeping `compact_ui < 1250 B` and always-on rules at `894 B`.
+  - Replaced `docs/assets/sunset2d_3runs.png` with the `v4` 3×2 board (`$0` VLM inside Kernel): **`2/3` strict PASS (`7 · 7 · 5`/10)** vs `1/3` (`4 · 8 · 3`/10), **`0/3` floating** (vs `2/3`), **`0/3` 90° cliff walls (`vcut=15.0%` on 3/3)**, **`$0.001343/run` (`-28.9%`)**, and **`$0.002014/PASS` (`-64.4%`)**.
+- **FR/EN ROI & Opinion `FAST_PATH` Cues (`rk_router.py`)**:
+  - Expanded `_FAST_INTENT_CUES` with cost/ROI/opinion cues (`avis`, `bilan`, `cost`, `cout`, `coût`, `equilibre`, `équilibre`, `feedback`, `opinion`, `rentable`, `rentabilite`, `rentabilité`, `roi`, `verdict`) while keeping `audit` on the rigorous path.
+
+### Changed
+- **`rk_context.py` `slice_error_context()`**: Added color-helper inclusion (`mix*`, `lerp*`, `rgb*`, `hsl*`, `color*`, `palette*`) for `NaN`/`addColorStop` failures and 2D grounding patterns (`cliff|terrain|island|lighthouse|pine|cloud|reflect|shimmer`).
+- **`rk_gate.py` dead-code cleanup**: Removed 7 redundant local imports (`5 × hashlib`, `2 × subprocess`) and deduplicated unbounded-read inspection into module-level `_load_profile()`, `_file_outline_hint()`, and `_inspect_unbounded_read()`.
+
 ## [1.0.1] - 2026-12-21
 
 ### Added

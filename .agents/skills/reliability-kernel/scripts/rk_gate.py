@@ -11,6 +11,7 @@ import argparse
 import base64
 import fnmatch
 import functools
+import hashlib
 import importlib
 import io
 import ipaddress
@@ -79,7 +80,7 @@ SECRET_PATH_PATTERNS = re.compile(
 
 INTEGRITY_LOCK_PATTERNS = re.compile(
     r"(^|/)\.rk/(?:capabilities(?:\.local)?\.lock\.json|feature_list\.json|"
-    r"requirements\.json|contract\.json|SPEC\.md|last_verify\.json|"
+    r"requirements\.json|contract\.json|SPEC\.md|profile\.json|last_verify\.json|"
     r"stop_verify\.json|stop_loop\.json|capabilities\.manifest\.json|KERNEL_TAMPERED)$",
     re.IGNORECASE,
 )
@@ -3124,8 +3125,6 @@ def _is_genuine_kernel_source_repo(workspace: Path) -> bool:
 def _git_porcelain_lines(workspace: Path) -> list[str] | None:
     if not (workspace / ".git").exists():
         return None
-    import subprocess
-
     try:
         proc = subprocess.run(
             ["git", "status", "--porcelain", "--untracked-files=all"],
@@ -3174,8 +3173,6 @@ def compute_workspace_fingerprint(workspace: Path) -> str | None:
         dirty.append(raw_line)
     if not dirty:
         return "clean"
-    import hashlib
-
     h = hashlib.sha256()
     for line in sorted(dirty):
         rel = line[3:].split(" -> ")[-1].strip().strip('"')
@@ -3833,37 +3830,92 @@ def evaluate_pre_tool(
                         f"Fail-closed PreToolUse veto: modifying hook/kernel enforcement file '{val}' is blocked.",
                     )
 
-    if os.environ.get("RK_STRICT_SLICE") == "1" and tool_name in {"Read", "read_file", "view_file"}:
-        has_slice_bounds = any(
-            args.get(k) is not None
-            for k in ("offset", "limit", "StartLine", "EndLine", "start_line", "end_line")
-        )
-        if not has_slice_bounds:
-            ws_real = workspace.resolve()
-            slice_exts = (".py", ".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx", ".go", ".rs", ".html", ".css")
-            for path_key in PROTECTED_PATH_KEYS:
-                raw_p = args.get(path_key)
-                if not isinstance(raw_p, str) or not raw_p.strip():
-                    continue
-                cand_p = Path(raw_p.strip())
-                fp = cand_p.resolve() if cand_p.is_absolute() else (ws_real / cand_p).resolve()
-                if (
-                    fp.is_file()
-                    and fp.is_relative_to(ws_real)
-                    and fp.suffix.lower() in slice_exts
-                    and fp.stat().st_size <= 512_000
-                ):
-                    nlines = len(fp.read_text(encoding="utf-8", errors="ignore").splitlines())
-                    if nlines > 250:
-                        rel = fp.relative_to(ws_real).as_posix()
-                        return (
-                            "deny",
-                            f"[RK-COST] Strict slice mode (RK_STRICT_SLICE=1): '{rel}' has {nlines} lines. "
-                            f"Use rk_context.py --map / --slice {rel}:<symbol> or pass StartLine/EndLine.",
-                        )
-                    break
+    read_tools = {"Read", "read_file", "view_file"}
+    strict_slice = os.environ.get("RK_STRICT_SLICE") == "1" or _load_profile(workspace) == "eco"
+    if strict_slice and tool_name in read_tools:
+        unbounded = _inspect_unbounded_read(args, workspace)
+        if unbounded is not None:
+            rel, nlines, outline_hint = unbounded
+            mode_lbl = "RK_STRICT_SLICE=1" if os.environ.get("RK_STRICT_SLICE") == "1" else "profile=eco"
+            return (
+                "deny",
+                f"[RK-COST] Strict slice mode ({mode_lbl}): '{rel}' has {nlines} lines. "
+                f"Use rk_context.py --slice {rel}:<symbol> or pass StartLine/EndLine."
+                f"{outline_hint}",
+            )
 
     return "allow", ""
+
+
+def _load_profile(workspace: Path) -> str:
+    """Return active kernel profile ('eco', 'balanced', 'strict'); defaults to 'balanced'."""
+    pf = workspace.resolve() / ".rk" / "profile.json"
+    if not pf.is_file():
+        return "balanced"
+    try:
+        doc = json.loads(pf.read_text(encoding="utf-8"))
+        val = str(doc.get("profile", "balanced")).strip().lower() if isinstance(doc, dict) else "balanced"
+        return val if val in ("eco", "balanced", "strict") else "balanced"
+    except Exception:
+        return "balanced"
+
+
+def _file_outline_hint(workspace: Path, rel: str) -> str:
+    """Return compact inline symbol outline (<= 8 symbols) for auto-outline slicing nudges."""
+    try:
+        script_dir = str(Path(__file__).resolve().parent)
+        if script_dir not in sys.path:
+            sys.path.insert(0, script_dir)
+        rk_context = importlib.import_module("rk_context")
+        idx = rk_context.build_index(workspace, force=False)
+        entry = (idx.get("files") or {}).get(rel)
+        if not isinstance(entry, dict):
+            return ""
+        syms = entry.get("symbols") or []
+        parts: list[str] = []
+        for s in syms[:8]:
+            if isinstance(s, dict) and s.get("name"):
+                parts.append(f"{s['name']} (L{s.get('line', 1)}-{s.get('end_line', 1)})")
+        if not parts:
+            return ""
+        suffix = f", +{len(syms) - 8} more" if len(syms) > 8 else ""
+        return " Symbols: " + ", ".join(parts) + suffix + "."
+    except Exception:
+        return ""
+
+
+def _inspect_unbounded_read(
+    args: dict[str, Any], workspace: Path
+) -> tuple[str, int, str] | None:
+    """Detect unbounded reads on code files >250 lines and return (rel, nlines, outline_hint)."""
+    has_slice_bounds = any(
+        args.get(k) is not None
+        for k in ("offset", "limit", "StartLine", "EndLine", "start_line", "end_line")
+    )
+    if has_slice_bounds:
+        return None
+    ws_real = workspace.resolve()
+    slice_exts = (
+        ".py", ".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx", ".go", ".rs", ".html", ".css"
+    )
+    for path_key in PROTECTED_PATH_KEYS:
+        raw_p = args.get(path_key)
+        if not isinstance(raw_p, str) or not raw_p.strip():
+            continue
+        cand_p = Path(raw_p.strip())
+        fp = cand_p.resolve() if cand_p.is_absolute() else (ws_real / cand_p).resolve()
+        if (
+            fp.is_file()
+            and fp.is_relative_to(ws_real)
+            and fp.suffix.lower() in slice_exts
+            and fp.stat().st_size <= 512_000
+        ):
+            nlines = len(fp.read_text(encoding="utf-8", errors="ignore").splitlines())
+            if nlines > 250:
+                rel = fp.relative_to(ws_real).as_posix()
+                return rel, nlines, _file_outline_hint(ws_real, rel)
+        break
+    return None
 
 
 def _read_stop_loop_denials(loop_file: Path, sig: str) -> int:
@@ -3886,8 +3938,6 @@ def _bump_stop_loop_denials(loop_file: Path, sig: str, cur: int) -> None:
 
 
 def _stop_loop_signature(workspace: Path) -> str:
-    import hashlib
-
     h = hashlib.sha256()
     for rel in (".rk/requirements.json", ".rk/feature_list.json"):
         fp = workspace / rel
@@ -4023,8 +4073,6 @@ def _has_user_code_project(workspace: Path) -> bool:
 def _stop_state_signature(workspace: Path, cur_fp: str | None) -> str:
     if cur_fp is not None:
         return cur_fp
-    import hashlib
-
     h = hashlib.sha256()
     count = 0
     sig_exts = (
@@ -4350,8 +4398,6 @@ def evaluate_post_tool(
             elif suf in (".js", ".mjs", ".ts", ".tsx") and size_b <= 131_072:
                 node_bin = importlib.import_module("shutil").which("node")
                 if node_bin and suf in (".js", ".mjs"):
-                    import subprocess
-
                     try:
                         np = subprocess.run(
                             [node_bin, "--check", str(fp)],
@@ -4387,8 +4433,6 @@ def evaluate_post_tool(
                 except Exception:
                     pass
             if not alert_msg and size_b <= 256_000:
-                import hashlib
-
                 pulse_path = rk_dir / "session_pulse.json"
                 now_e = time.time()
                 try:
@@ -4446,27 +4490,15 @@ def evaluate_post_tool(
             break
 
     read_tools = {"Read", "read_file", "view_file", "view_file_outline"}
-    has_slice_bounds = any(
-        args.get(k) is not None for k in ("offset", "limit", "StartLine", "EndLine", "start_line", "end_line")
-    )
-    if not alert_msg and tool_name in read_tools and not has_slice_bounds:
-        ws_real = workspace.resolve()
-        for path_key in PROTECTED_PATH_KEYS:
-            val = args.get(path_key)
-            if not isinstance(val, str) or not val.strip():
-                continue
-            p = Path(val.strip())
-            fp = p.resolve() if p.is_absolute() else (ws_real / p).resolve()
-            if fp.is_file() and fp.is_relative_to(ws_real):
-                rel = fp.relative_to(ws_real).as_posix()
-                if fp.suffix.lower() in (".py", ".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx", ".go", ".rs", ".html", ".css") and fp.stat().st_size <= 512_000:
-                    nlines = len(fp.read_text(encoding="utf-8", errors="ignore").splitlines())
-                    if nlines > 250:
-                        alert_msg = (
-                            f"[RK-COST] Unbounded read on {rel} ({nlines} lines) — "
-                            f"prefer rk_context.py --map or --slice {rel}:<symbol> to save tokens."
-                        )
-                break
+    if not alert_msg and tool_name in read_tools:
+        unbounded = _inspect_unbounded_read(args, workspace)
+        if unbounded is not None:
+            rel, nlines, outline_hint = unbounded
+            alert_msg = (
+                f"[RK-COST] Unbounded read on {rel} ({nlines} lines) — "
+                f"prefer rk_context.py --map or --slice {rel}:<symbol> to save tokens."
+                f"{outline_hint}"
+            )
 
     cmd_tools = {
         "run_command",
@@ -4479,8 +4511,6 @@ def evaluate_post_tool(
         "pwsh",
     }
     if not alert_msg and cmd and (tool_name in cmd_tools or not tool_name):
-        import hashlib
-
         pulse_path = rk_dir / "session_pulse.json"
         now = time.time()
         try:

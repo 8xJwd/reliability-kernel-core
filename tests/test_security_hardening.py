@@ -431,6 +431,7 @@ KERNEL_PROTECTED_FILES: list[str] = [
     ".rk/requirements.json",
     ".rk/contract.json",
     ".rk/SPEC.md",
+    ".rk/profile.json",
     ".rk/last_verify.json",
 ]
 
@@ -1813,3 +1814,32 @@ def test_rule_08_symlink_to_verifier_denied(tmp_path: Path, monkeypatch: pytest.
     except OSError:
         pytest.skip("Symlink creation requires elevated privileges on this Windows host")
     assert _eval_cmd(ws, "chmod u+w alias_verifier.py")[0] == "deny"
+
+
+def test_eco_profile_strict_slice_returns_inline_outline(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("RK_STRICT_SLICE", raising=False)
+    ws = _setup_trusted_ws(tmp_path)
+    (ws / ".rk" / "profile.json").write_text(
+        json.dumps({"schema_version": "1.0.0", "profile": "eco"}) + "\n",
+        encoding="utf-8",
+    )
+    big_py = ws / "big_module.py"
+    lines = ["def compute_alpha(x: int) -> int:", "    return x + 1", ""]
+    lines.extend([f"def helper_{i}(v: int) -> int:\n    return v + {i}\n" for i in range(130)])
+    big_py.write_text("\n".join(lines), encoding="utf-8", newline="\n")
+
+    dec_unbounded, reason = rk_gate.evaluate_pre_tool(
+        "claude", {"tool_name": "Read", "tool_input": {"file_path": "big_module.py"}}, ws
+    )
+    assert dec_unbounded == "deny"
+    assert "[RK-COST]" in reason and "profile=eco" in reason
+    assert "compute_alpha" in reason and "Symbols:" in reason
+
+    dec_bounded, _ = rk_gate.evaluate_pre_tool(
+        "claude",
+        {"tool_name": "Read", "tool_input": {"file_path": "big_module.py", "offset": 1, "limit": 20}},
+        ws,
+    )
+    assert dec_bounded == "allow"
