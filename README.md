@@ -78,6 +78,8 @@ Always-on prompt tax is **`894 B`** ([`AGENTS.md`](AGENTS.md) `561 B` + [`.agent
 
 ## Live A/B Proof: Without Kernel vs With Kernel (Every Test)
 
+![v1.2.0 7/7 live A/B scorecard](docs/assets/v12_summary_banner.png)
+
 Same prompts, same files, no spoon-fed specs. Generator: `deeprelay/deepseek-v4.1-flash-1214` (`$0.06/M` in, `$0.24/M` out). Every final visual render scored by a **blind** vision judge (`deeprelay/glm-5.3-flash`). In `v1.2.0`, the kernel arm adds `--callers` + `--patch` output-token reduction, deep TypeScript grounding (`@/*` aliases, `package.json`, arities), and 0-VRAM `flat_mid_slab_pct` detection alongside `lower_vert_cut_pct` & `bot_luma` (**`$0` VLM** by default).
 
 | Test | Without Kernel (Baseline) | With Kernel (`v1.2.0`) | Difference |
@@ -90,23 +92,31 @@ Same prompts, same files, no spoon-fed specs. Generator: `deeprelay/deepseek-v4.
 | **6. 3D French Château** (3 runs, pure JS, `0` libs) | `3/3` pass (`8 · 7 · 7`/10) · `14,136` out tok · `$0.003407` | **`3/3` pass (`7 · 7 · 7`/10, 1 turn each)** · **`10,448` out tok** · **`$0.002819`** | **`-17.3%` vs Baseline** (**`-40.1%` vs `v1.0.0` `$0.004704`**), cheaper on every run |
 | **7. 2D Pure-Code Sunset** (3 runs, Canvas 2D, `v4` board) | `1/3` strict pass (`4 · 8 · 3`/10) · `2/3` floating · `$0.001888/run` (`$0.005665/PASS`) | **`2/3` strict pass (`7 · 7 · 5`/10, 1 turn each)** · **`0/3` floating · `0/3` 90° cuts** · **`$0.001343/run`** (`$0.002014/PASS`, **`$0` VLM**) | **`-28.9%` cost/run**, **`-64.4%` USD/PASS**, `vcut=15.0%` on 3/3 |
 
-### 1. Multi-file Code Structure & Context (`settlement/processor.py`)
+### 1. Multi-file Python Refactor (`--callers` + `--patch` — `-82.5%` total cost, `3.8×` faster)
+
+![Multi-file Python refactor callers and patch comparison](docs/assets/v12_refactor_callers_patch.png)
+
+### 2. TypeScript Multi-file Grounding (`@/*`, `package.json`, arities — `-48.4%` total cost)
+
+![TypeScript deep grounding and cost cut comparison](docs/assets/v12_ts_deep_grounding.png)
+
+### 3. Multi-file Code Structure & Context (`settlement/processor.py`)
 
 ![Multi-file code comparison without vs with kernel](docs/assets/code_settlement_compare.png)
 
-### 2. Code Optimization & Refactoring (`inventory/reconcile.py`, `O(n²) → O(n)`)
+### 4. Code Optimization & Refactoring (`inventory/reconcile.py`, `O(n²) → O(n)`)
 
 ![Code optimization comparison without vs with kernel](docs/assets/code_optimization_compare.png)
 
-### 3. Product Landing Page (`SOLARIS V9 Pro`, 3 runs)
+### 5. Product Landing Page (`SOLARIS V9 Pro`, 3 runs)
 
 ![3-run smartphone stability matrix](docs/assets/stability_smartphone_3runs.png)
 
-### 4. 3D French Château (`chateau_3d.html`, 3 runs — `3/3` PASS, `-17.3%` cost)
+### 6. 3D French Château (`chateau_3d.html`, 3 runs — `3/3` PASS, `-17.3%` cost)
 
 ![3-run 3D chateau v1.0.1 comparison](docs/assets/stability_chateau3d_3runs.png)
 
-### 5. 2D Pure-Code Sunset (`sunset_2d.html`, 3 runs — `2/3` vs `1/3`, `-28.9%` cost, `$0` VLM)
+### 7. 2D Pure-Code Sunset (`sunset_2d.html`, 3 runs — `2/3` vs `1/3`, `-28.9%` cost, `$0` VLM)
 
 ![3-run 2D sunset visual comparison](docs/assets/sunset2d_3runs.png)
 
