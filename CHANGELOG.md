@@ -4,6 +4,24 @@ All notable changes to **`reliability-kernel-core`** are documented in this file
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.2.0] - 2026-12-22
+
+### Added
+- **Output-Token & Total-Cost Reduction (`--callers`, `--patch`, `[RK-COST]` Rewrite Nudge)**:
+  - `rk_context.py` adds `find_callers()` + CLI `--callers <symbol>` (`--max-hits 25`, `--brief`) locating 1-hop definitions and call/import sites across Python & TS/JS (including `Class.method`), plus `parse_search_replace_blocks()` and `apply_patch_file()` + CLI `--patch <file> --patch-file <path|->` applying 3-tier `SEARCH/REPLACE` blocks and recording output-token savings.
+  - `rk_mcp.py` exposes `action="callers"` on the `rk_context` MCP tool.
+  - `rk_gate.py` emits a `[RK-COST]` nudge on full-file rewrites (`write_file`/`write_to_file`/`Write` `> 250` lines with `Overwrite=True` or repeat edits), staying silent on initial file creation and small files.
+  - Verified live A/B (`deeprelay/deepseek-v4.1-flash-1214`, multi-file Python refactor): **`-82.5%` total cost** (`$0.000263` vs `$0.001507`), **`-83.4%` output tokens**, **`-79.0%` input tokens**, **`-92.8%` lines read**, **`3.8×` faster** (`4.89s` vs `18.82s`), `3/3` `exact` patches in `1` turn.
+- **Deep TypeScript / JavaScript Anti-Hallucination Grounding (`rk_ground.py`)**:
+  - Resolves `tsconfig.json` / `jsconfig.json` path aliases (`@/*`) with JSONC comment/trailing-comma stripping (`_strip_jsonc`, `_load_ts_path_aliases`).
+  - Validates `package.json` dependencies under `--strict-deps`, skipping `44` Node.js core builtins (`_NODE_BUILTIN_MODS`), `node:` specs, subpaths, and static asset extensions while catching undeclared bare and `@scope/pkg` imports (`HALLUCINATED_PACKAGE`).
+  - Extracts and checks exported JS/TS function arities (`_extract_js_ts_fn_arities`, `_split_top_level_csv`, `HALLUCINATED_ARITY`), handling TypeScript generics, optional `?`, default `=`, `...rest`, `...spread`, `import type`, and overloaded functions without false positives.
+  - Verified live A/B (TypeScript multi-file): **`-48.4%` total cost** (`$0.000114` vs `$0.000221`), `-79.5%` lines read, `15` grounding checks passed (`0` hallucinations).
+- **0-VRAM Midground Slab Detector (`rk_verify.py`, `rk_context.py`, `rk_router.py`)**:
+  - `rk_verify.py` adds `flat_mid_slab_pct` on canvas `metrics` (keeping `scene_map` unchanged) flagging flat unrendered horizontal bands occluding midground water/light (`>= 16.0%` warning / `strict_ui` error) at `$0` VLM cost.
+  - Empirically validated across 9 real Sunset PNGs: flags only `sunset2d_v4_kernel_r3.png` (`21.0%`) with **`0/8` false positives**, and caught a live `NaN` + `43.0%` slab defect in `v5` Run 3 (`43.0% -> 22.0%` after 1 repair turn).
+  - `rk_context.py` adds `"slab"`, `"midground"`, `"band"`, `"layer"` slicing cues; `rk_router.py` tightens `UI_RUBRIC[0]` to emphasize back-to-front layer order.
+
 ## [1.1.0] - 2026-12-21
 
 ### Added

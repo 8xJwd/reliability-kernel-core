@@ -1206,6 +1206,215 @@ def list_deps(workspace: Path) -> dict[str, Any]:
     return {"status": "PASS", **deps}
 
 
+def _find_enclosing_symbol(syms: list[dict[str, Any]], line_no: int) -> str:
+    best_name = ""
+    best_span = 10**9
+    for sym in syms:
+        s_l = int(sym.get("line") or 0)
+        e_l = int(sym.get("end_line") or s_l)
+        if s_l > 0 and s_l <= line_no <= e_l:
+            span = e_l - s_l
+            if span < best_span:
+                best_span = span
+                best_name = str(sym.get("qualname") or sym.get("name") or "")
+    return best_name
+
+
+def find_callers(
+    workspace: Path,
+    symbol: str,
+    max_hits: int = 25,
+) -> dict[str, Any]:
+    """Locate 1-hop definitions and call/import sites for a symbol across indexed files."""
+    q = symbol.strip()
+    if not q:
+        return {
+            "status": "FAIL",
+            "symbol": symbol,
+            "definitions": [],
+            "caller_count": 0,
+            "callers": [],
+            "est_tokens_raw": 0,
+            "est_tokens_callers": 0,
+            "token_reduction_pct": 0.0,
+        }
+    ws = workspace.resolve()
+    index = build_index(ws)
+    files_idx: dict[str, dict[str, Any]] = index.get("files", {})
+    definitions: list[dict[str, Any]] = []
+    for rel, finfo in sorted(files_idx.items()):
+        for sym in finfo.get("symbols", []):
+            s_name = str(sym.get("name") or "")
+            s_qual = str(sym.get("qualname") or s_name)
+            if s_name == q or s_qual == q:
+                definitions.append(
+                    {
+                        "path": rel,
+                        "line": int(sym.get("line") or 0),
+                        "end_line": int(sym.get("end_line") or 0),
+                        "qualname": s_qual,
+                        "signature": str(sym.get("signature") or s_qual),
+                    }
+                )
+
+    if "." in q:
+        _, method_part = q.rsplit(".", 1)
+        esc = re.escape(method_part)
+        call_rx = re.compile(rf"(?:\.|\b){esc}\s*\(")
+        def_rx = re.compile(
+            rf"^(?:async\s+)?def\s+{esc}\b|^(?:export\s+)?(?:default\s+)?(?:async\s+)?function\s+{esc}\b"
+        )
+    else:
+        esc = re.escape(q)
+        call_rx = re.compile(
+            rf"(?<![.\w$]){esc}\s*\(|"
+            rf"\bfrom\s+\S+\s+import\b[^\n#]*\b{esc}\b|"
+            rf"\bimport\s*\{{[^}}]*\b{esc}\b"
+        )
+        def_rx = re.compile(
+            rf"^(?:async\s+)?def\s+{esc}\b|"
+            rf"^class\s+{esc}\b|"
+            rf"^(?:export\s+)?(?:default\s+)?(?:async\s+)?function\s+{esc}\b|"
+            rf"^(?:export\s+)?(?:const|let|var)\s+{esc}\s*="
+        )
+
+    callers: list[dict[str, Any]] = []
+    touched_bytes: dict[str, int] = {}
+    for rel, finfo in sorted(files_idx.items()):
+        if len(callers) >= max_hits:
+            break
+        fp = ws / rel
+        if not fp.is_file() or _is_secret_rel_path(rel):
+            continue
+        try:
+            text = fp.read_text(encoding="utf-8", errors="ignore")
+        except OSError:
+            continue
+        syms: list[dict[str, Any]] = list(finfo.get("symbols", []))
+        file_bytes = int(finfo.get("bytes") or len(text.encode("utf-8", errors="ignore")))
+        for ln_no, line in enumerate(text.splitlines(), start=1):
+            if len(callers) >= max_hits:
+                break
+            stripped = line.strip()
+            if not stripped or stripped.startswith(("#", "//", "*")):
+                continue
+            if def_rx.match(stripped):
+                continue
+            if call_rx.search(line):
+                enclosing = _find_enclosing_symbol(syms, ln_no)
+                callers.append(
+                    {
+                        "path": rel,
+                        "line": ln_no,
+                        "enclosing": enclosing,
+                        "snippet": stripped[:120],
+                    }
+                )
+                touched_bytes[rel] = file_bytes
+
+    for d in definitions:
+        drel = str(d["path"])
+        if drel in files_idx and drel not in touched_bytes:
+            touched_bytes[drel] = int(files_idx[drel].get("bytes") or 0)
+
+    raw_bytes = sum(touched_bytes.values())
+    est_raw = (raw_bytes + 3) // 4 if raw_bytes else 0
+    compact_lines = [
+        f"DEF {d['path']}:L{d['line']} {d['signature']}" for d in definitions
+    ] + [
+        f"{c['path']}:L{c['line']} [{c['enclosing']}] {c['snippet']}" for c in callers
+    ]
+    out_text = "\n".join(compact_lines)
+    est_out = estimate_tokens(out_text)
+    red_pct = (
+        round(((est_raw - est_out) / est_raw) * 100.0, 2)
+        if est_raw > 0 and est_out <= est_raw
+        else 0.0
+    )
+    record_cost_saving(ws, "callers", est_raw, est_out)
+    return {
+        "status": "PASS" if (callers or definitions) else "FAIL",
+        "symbol": symbol,
+        "definitions": definitions,
+        "caller_count": len(callers),
+        "callers": callers,
+        "est_tokens_raw": est_raw,
+        "est_tokens_callers": est_out,
+        "token_reduction_pct": red_pct,
+    }
+
+
+def parse_search_replace_blocks(patch_text: str) -> list[tuple[str, str]]:
+    """Parse standard <<<<<<< SEARCH ... ======= ... >>>>>>> REPLACE blocks."""
+    norm = patch_text.replace("\r\n", "\n")
+    rx = re.compile(
+        r"<{5,}\s*SEARCH[ \t]*\n(.*?)\n={5,}[ \t]*\n(.*?)\n>{5,}\s*REPLACE",
+        re.DOTALL,
+    )
+    blocks: list[tuple[str, str]] = []
+    for m in rx.finditer(norm):
+        blocks.append((m.group(1), m.group(2)))
+    return blocks
+
+
+def apply_patch_file(
+    workspace: Path,
+    rel_file: str,
+    patch_text: str,
+) -> dict[str, Any]:
+    """Apply SEARCH/REPLACE blocks to a single workspace file and track output-token savings."""
+    cand, rel, err = _resolve_workspace_file(workspace, rel_file)
+    if err or cand is None:
+        return {
+            "status": "FAIL",
+            "path": rel,
+            "error": err or f"Invalid target file: '{rel_file}'.",
+            "applied_count": 0,
+            "failed_count": 0,
+            "tiers": [],
+            "est_tokens_raw": 0,
+            "est_tokens_patch": 0,
+            "token_reduction_pct": 0.0,
+        }
+    blocks = parse_search_replace_blocks(patch_text)
+    if not blocks:
+        return {
+            "status": "FAIL",
+            "path": rel,
+            "error": "No valid SEARCH/REPLACE blocks found in patch input.",
+            "applied_count": 0,
+            "failed_count": 0,
+            "tiers": [],
+            "est_tokens_raw": 0,
+            "est_tokens_patch": 0,
+            "token_reduction_pct": 0.0,
+        }
+    original_text = cand.read_text(encoding="utf-8", errors="ignore")
+    updated_text, applied = apply_search_replace_blocks(original_text, blocks)
+    est_raw = estimate_tokens(original_text)
+    est_patch = estimate_tokens(patch_text)
+    red_pct = (
+        round(((est_raw - est_patch) / est_raw) * 100.0, 2)
+        if est_raw > 0 and est_patch <= est_raw
+        else 0.0
+    )
+    if applied:
+        cand.write_text(updated_text, encoding="utf-8", newline="\n")
+        record_cost_saving(workspace, "patch", est_raw, est_patch)
+    failed_count = len(blocks) - len(applied)
+    status = "PASS" if (applied and failed_count == 0) else ("PARTIAL" if applied else "FAIL")
+    return {
+        "status": status,
+        "path": rel,
+        "applied_count": len(applied),
+        "failed_count": failed_count,
+        "tiers": [str(a["tier"]) for a in applied],
+        "est_tokens_raw": est_raw,
+        "est_tokens_patch": est_patch,
+        "token_reduction_pct": red_pct,
+    }
+
+
 def _parse_changed_hunks(ws: Path) -> dict[str, list[tuple[int, int]]]:
     hunks: dict[str, list[tuple[int, int]]] = {}
     for cmd in (["git", "diff", "-U0", "--no-color"], ["git", "diff", "--cached", "-U0", "--no-color"]):
@@ -1499,7 +1708,7 @@ def slice_error_context(
     if any(k in low for k in ("upside", "invert", "float", "ground", "water", "moat", "occlud", "slice", "edge-on", "wedge", "sliver", "missing", "tiny", "angle", "camera", "clip", "margin")):
         high_patterns.extend([r"backface", r"cull", r"area\s*[<>]", r"\.sort\s*\(", r"z-?sort", r"function\s+project\s*\("])
         patterns.extend([r"worldToCam", r"lookAt", r"pitch", r"elev", r"cam\s*[:=]", r"water", r"moat", r"terrace", r"depth"])
-    if any(k in low for k in ("float", "lighthouse", "tree", "pine", "cliff", "rock", "cloud", "sun", "water", "reflect", "shimmer", "ground")):
+    if any(k in low for k in ("float", "lighthouse", "tree", "pine", "cliff", "rock", "cloud", "sun", "water", "reflect", "shimmer", "ground", "slab", "midground", "band", "layer")):
         high_patterns.extend([r"cliff|terrain|island|lighthouse|pine|cloud|reflect|shimmer"])
         patterns.extend([r"function\s+draw\w*\s*\(", r"rock|tree|sun|water"])
     if any(k in low for k in ("contrast", "wcag", "transparent", "headline", "text", "h1", "cta")):
@@ -1546,6 +1755,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--context", type=int, default=2, help="Extra context lines around slice.")
     parser.add_argument("--no-imports", action="store_true", help="Omit compact import header in slices.")
     parser.add_argument("--symbol", default=None, help="Look up exact/partial symbol locations.")
+    parser.add_argument("--callers", default=None, help="Find 1-hop definitions and call/import sites for a symbol.")
+    parser.add_argument("--max-hits", type=int, default=25, help="Max caller hits returned by --callers.")
+    parser.add_argument("--patch", default=None, help="Target workspace file for SEARCH/REPLACE patch application.")
+    parser.add_argument("--patch-file", default=None, help="Path to SEARCH/REPLACE patch text ('-' reads stdin).")
     parser.add_argument(
         "--kind",
         default="all",
@@ -1579,7 +1792,7 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.rebuild:
         idx = build_index(ws, force=True)
-        if not (args.map or args.slice or args.symbol or args.deps or args.changed):
+        if not (args.map or args.slice or args.symbol or args.deps or args.changed or args.callers or args.patch):
             if args.brief:
                 print(
                     f"INDEX_OK files={idx['file_count']} symbols={idx['symbol_count']} ms={idx['build_ms']}"
@@ -1587,6 +1800,48 @@ def main(argv: list[str] | None = None) -> int:
             else:
                 print(json.dumps({k: v for k, v in idx.items() if k != "files"}, indent=2))
             return 0
+
+    if args.patch:
+        if not args.patch_file:
+            print(json.dumps({"status": "FAIL", "error": "--patch-file is required with --patch (use '-' for stdin)."}))
+            return 2
+        if args.patch_file == "-":
+            patch_text = sys.stdin.read()
+        else:
+            p_fp = Path(args.patch_file)
+            if not p_fp.is_file():
+                print(json.dumps({"status": "FAIL", "error": f"Patch file not found: {args.patch_file}"}))
+                return 2
+            patch_text = p_fp.read_text(encoding="utf-8", errors="replace")
+        res = apply_patch_file(ws, args.patch, patch_text)
+        if args.brief:
+            tot = int(res["applied_count"]) + int(res["failed_count"])
+            tiers = ",".join(res["tiers"]) or "none"
+            print(
+                f"PATCH_{res['status']} {res['path']} applied={res['applied_count']}/{tot} "
+                f"tiers={tiers} (-{res['token_reduction_pct']}% out tok)"
+            )
+            if res.get("error"):
+                print(f"ERROR: {res['error']}", file=sys.stderr)
+        else:
+            print(json.dumps(res, indent=2, ensure_ascii=False))
+        return 0 if res["status"] == "PASS" else 2
+
+    if args.callers:
+        res = find_callers(ws, args.callers, max_hits=max(1, int(args.max_hits)))
+        if args.brief:
+            for d in res["definitions"]:
+                print(f"DEF {d['path']}:L{d['line']} {d['signature']}")
+            for c in res["callers"]:
+                enc = f" [{c['enclosing']}]" if c["enclosing"] else ""
+                print(f"{c['path']}:L{c['line']}{enc} {c['snippet']}")
+            print(
+                f"# callers_stats: defs={len(res['definitions'])} callers={res['caller_count']} "
+                f"{res['est_tokens_callers']}/{res['est_tokens_raw']} tok (-{res['token_reduction_pct']}%)"
+            )
+        else:
+            print(json.dumps(res, indent=2, ensure_ascii=False))
+        return 0 if res["status"] == "PASS" else 1
 
     if args.changed:
         res = changed_context(ws, budget_tokens=args.budget, context_lines=max(0, args.context))

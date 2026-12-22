@@ -83,7 +83,7 @@ TOOLS_SPEC: list[dict[str, Any]] = [
             "properties": {
                 "action": {
                     "type": "string",
-                    "enum": ["map", "slice", "symbol", "deps", "changed"],
+                    "enum": ["map", "slice", "symbol", "deps", "changed", "callers"],
                 },
                 "query": {"type": "string"},
                 "budget_tokens": {"type": "integer"},
@@ -290,6 +290,12 @@ def _call_rk_context(args: dict[str, Any], ws: Path) -> tuple[str, bool]:
         return json.dumps(res, separators=(",", ":"), ensure_ascii=False), False
     if action == "changed":
         res = rk_ctx.changed_context(ws, budget_tokens=int(args.get("budget_tokens") or 1200))
+        return json.dumps(res, separators=(",", ":"), ensure_ascii=False), False
+    if action == "callers":
+        name = str(args.get("name") or "").strip()
+        if not name:
+            return json.dumps({"error": "name is required for action=callers"}), True
+        res = rk_ctx.find_callers(ws, name)
         return json.dumps(res, separators=(",", ":"), ensure_ascii=False), False
     return json.dumps({"error": f"Unsupported action: {action}"}), True
 

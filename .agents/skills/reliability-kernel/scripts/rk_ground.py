@@ -457,6 +457,361 @@ def _check_python_ast(
     return hallucinations, checks
 
 
+_NODE_BUILTIN_MODS: frozenset[str] = frozenset(
+    {
+        "assert",
+        "async_hooks",
+        "buffer",
+        "child_process",
+        "cluster",
+        "console",
+        "constants",
+        "crypto",
+        "dgram",
+        "diagnostics_channel",
+        "dns",
+        "domain",
+        "events",
+        "fs",
+        "http",
+        "http2",
+        "https",
+        "inspector",
+        "module",
+        "net",
+        "os",
+        "path",
+        "perf_hooks",
+        "process",
+        "punycode",
+        "querystring",
+        "readline",
+        "repl",
+        "stream",
+        "string_decoder",
+        "sys",
+        "test",
+        "timers",
+        "tls",
+        "trace_events",
+        "tty",
+        "url",
+        "util",
+        "v8",
+        "vm",
+        "wasi",
+        "worker_threads",
+        "zlib",
+    }
+)
+
+_ASSET_EXTS_JS = (
+    ".css",
+    ".scss",
+    ".sass",
+    ".less",
+    ".svg",
+    ".png",
+    ".jpg",
+    ".jpeg",
+    ".webp",
+    ".gif",
+    ".json",
+    ".wasm",
+)
+
+
+def _strip_jsonc(raw: str) -> str:
+    """Strip /* ... */, // ... comments outside strings, and trailing commas."""
+    out: list[str] = []
+    i = 0
+    n = len(raw)
+    in_str = False
+    esc = False
+    while i < n:
+        ch = raw[i]
+        if in_str:
+            out.append(ch)
+            if esc:
+                esc = False
+            elif ch == "\\":
+                esc = True
+            elif ch == '"':
+                in_str = False
+            i += 1
+            continue
+        if ch == '"':
+            in_str = True
+            out.append(ch)
+            i += 1
+            continue
+        if ch == "/" and i + 1 < n and raw[i + 1] == "/":
+            i += 2
+            while i < n and raw[i] != "\n":
+                i += 1
+            continue
+        if ch == "/" and i + 1 < n and raw[i + 1] == "*":
+            i += 2
+            while i + 1 < n and not (raw[i] == "*" and raw[i + 1] == "/"):
+                i += 1
+            i += 2
+            continue
+        out.append(ch)
+        i += 1
+    no_comments = "".join(out)
+    return re.sub(r",\s*([}\]])", r"\1", no_comments)
+
+
+def _load_ts_path_aliases(workspace: Path) -> tuple[Path, list[tuple[str, list[str]]]]:
+    """Load baseUrl and paths aliases from tsconfig.json (fallback jsconfig.json)."""
+    ws = workspace.resolve()
+    for cfg_name in ("tsconfig.json", "jsconfig.json"):
+        cfg_p = ws / cfg_name
+        if not cfg_p.is_file():
+            continue
+        try:
+            raw = cfg_p.read_text(encoding="utf-8", errors="ignore")
+            doc = json.loads(_strip_jsonc(raw))
+        except (ValueError, OSError):
+            continue
+        if not isinstance(doc, dict):
+            continue
+        co = doc.get("compilerOptions")
+        if not isinstance(co, dict):
+            continue
+        base_raw = str(co.get("baseUrl") or ".")
+        try:
+            base_dir = (ws / base_raw).resolve()
+            if not base_dir.is_relative_to(ws):
+                base_dir = ws
+        except (RuntimeError, OSError, ValueError):
+            base_dir = ws
+        paths_obj = co.get("paths")
+        aliases: list[tuple[str, list[str]]] = []
+        if isinstance(paths_obj, dict):
+            for pat, targets in paths_obj.items():
+                if isinstance(pat, str) and isinstance(targets, list):
+                    t_list = [str(t) for t in targets if isinstance(t, str)]
+                    if t_list:
+                        aliases.append((pat, t_list))
+        return base_dir, aliases
+    return ws, []
+
+
+def _split_top_level_csv(blob: str, *, balance_angles: bool = True) -> list[str]:
+    """Split comma-separated items while balancing brackets/generics and quotes."""
+    parts: list[str] = []
+    buf: list[str] = []
+    paren = bracket = brace = angle = 0
+    quote = ""
+    esc = False
+    for ch in blob:
+        if quote:
+            buf.append(ch)
+            if esc:
+                esc = False
+            elif ch == "\\":
+                esc = True
+            elif ch == quote:
+                quote = ""
+            continue
+        if ch in ("'", '"', "`"):
+            quote = ch
+            buf.append(ch)
+            continue
+        if ch == "(":
+            paren += 1
+        elif ch == ")" and paren > 0:
+            paren -= 1
+        elif ch == "[":
+            bracket += 1
+        elif ch == "]" and bracket > 0:
+            bracket -= 1
+        elif ch == "{":
+            brace += 1
+        elif ch == "}" and brace > 0:
+            brace -= 1
+        elif balance_angles and ch == "<":
+            angle += 1
+        elif balance_angles and ch == ">" and angle > 0:
+            angle -= 1
+        elif ch == "," and paren == 0 and bracket == 0 and brace == 0 and angle == 0:
+            item = "".join(buf).strip()
+            if item:
+                parts.append(item)
+            buf = []
+            continue
+        buf.append(ch)
+    tail = "".join(buf).strip()
+    if tail:
+        parts.append(tail)
+    return parts
+
+
+def _extract_balanced_parens(text: str, open_idx: int) -> tuple[str, int] | None:
+    """Return (inside_text, close_idx) for the '(' at open_idx, or None."""
+    if open_idx < 0 or open_idx >= len(text) or text[open_idx] != "(":
+        return None
+    depth = 0
+    quote = ""
+    esc = False
+    for i in range(open_idx, len(text)):
+        ch = text[i]
+        if quote:
+            if esc:
+                esc = False
+            elif ch == "\\":
+                esc = True
+            elif ch == quote:
+                quote = ""
+            continue
+        if ch in ("'", '"', "`"):
+            quote = ch
+            continue
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+            if depth == 0:
+                return text[open_idx + 1 : i], i
+    return None
+
+
+def _has_top_level_equals(param: str) -> bool:
+    paren = bracket = brace = angle = 0
+    quote = ""
+    esc = False
+    for i, ch in enumerate(param):
+        if quote:
+            if esc:
+                esc = False
+            elif ch == "\\":
+                esc = True
+            elif ch == quote:
+                quote = ""
+            continue
+        if ch in ("'", '"', "`"):
+            quote = ch
+            continue
+        if ch == "(":
+            paren += 1
+        elif ch == ")" and paren > 0:
+            paren -= 1
+        elif ch == "[":
+            bracket += 1
+        elif ch == "]" and bracket > 0:
+            bracket -= 1
+        elif ch == "{":
+            brace += 1
+        elif ch == "}" and brace > 0:
+            brace -= 1
+        elif ch == "<":
+            angle += 1
+        elif ch == ">" and angle > 0:
+            angle -= 1
+        elif ch == "=" and paren == 0 and bracket == 0 and brace == 0 and angle == 0:
+            prev_ch = param[i - 1] if i > 0 else ""
+            next_ch = param[i + 1] if i + 1 < len(param) else ""
+            if prev_ch not in ("=", "!", "<", ">") and next_ch not in ("=", ">"):
+                return True
+    return False
+
+
+def _extract_js_ts_fn_arities(target_text: str) -> dict[str, tuple[int, int | None]]:
+    """Extract (min_args, max_args | None) for non-overloaded exported JS/TS functions."""
+    raw_arities: dict[str, tuple[int, int | None]] = {}
+    counts: dict[str, int] = {}
+
+    decl_patterns = (
+        re.compile(
+            r"\bexport\s+(?:default\s+)?(?:async\s+)?function\s*\*?\s*([A-Za-z_$][A-Za-z0-9_$]*)\s*(?:<[^>]*>)?\s*\("
+        ),
+        re.compile(
+            r"\bexport\s+const\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*(?::[^=]+)?=\s*(?:async\s*)?(?:<[^>]*>)?\s*\("
+        ),
+    )
+
+    def _compute_arity(params_str: str) -> tuple[int, int | None]:
+        params = _split_top_level_csv(params_str, balance_angles=True)
+        min_a = 0
+        max_a: int | None = 0
+        for p in params:
+            ps = p.strip()
+            if not ps:
+                continue
+            if ps.startswith("..."):
+                max_a = None
+                continue
+            lhs = ps.split(":", 1)[0].strip()
+            if lhs == "this":
+                continue
+            if max_a is not None:
+                max_a += 1
+            if not _has_top_level_equals(ps) and not lhs.endswith("?"):
+                min_a += 1
+        return min_a, max_a
+
+    for pat in decl_patterns:
+        for m in pat.finditer(target_text):
+            name = m.group(1)
+            counts[name] = counts.get(name, 0) + 1
+            open_idx = m.end() - 1
+            bal = _extract_balanced_parens(target_text, open_idx)
+            if bal is None:
+                continue
+            params_str, close_idx = bal
+            if pat is decl_patterns[1]:
+                tail = target_text[close_idx + 1 : close_idx + 160]
+                if "=>" not in tail:
+                    counts[name] -= 1
+                    continue
+            raw_arities[name] = _compute_arity(params_str)
+
+    return {k: v for k, v in raw_arities.items() if counts.get(k, 0) == 1}
+
+
+def _strip_js_comments_keep_lines(text: str) -> str:
+    """Replace // and /* ... */ comments with spaces while preserving newlines."""
+    out: list[str] = []
+    i = 0
+    n = len(text)
+    quote = ""
+    esc = False
+    while i < n:
+        ch = text[i]
+        if quote:
+            out.append(ch)
+            if esc:
+                esc = False
+            elif ch == "\\":
+                esc = True
+            elif ch == quote:
+                quote = ""
+            i += 1
+            continue
+        if ch in ("'", '"', "`"):
+            quote = ch
+            out.append(ch)
+            i += 1
+            continue
+        if ch == "/" and i + 1 < n and text[i + 1] == "/":
+            i += 2
+            while i < n and text[i] != "\n":
+                out.append(" ")
+                i += 1
+            continue
+        if ch == "/" and i + 1 < n and text[i + 1] == "*":
+            i += 2
+            while i + 1 < n and not (text[i] == "*" and text[i + 1] == "/"):
+                out.append("\n" if text[i] == "\n" else " ")
+                i += 1
+            i += 2
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
 def _extract_js_ts_exports(target_text: str) -> tuple[set[str], bool]:
     """Extract exported symbol names from JS/TS source; return (exports, has_wildcard)."""
     has_wildcard = bool(re.search(r"\bexport\s+\*\s+from\b", target_text))
@@ -492,82 +847,208 @@ def _check_js_ts_imports(
     rel: str,
     text: str,
     workspace: Path,
+    declared_node: set[str] | None = None,
+    strict_deps: bool = False,
 ) -> tuple[list[dict[str, Any]], int]:
     hallucinations: list[dict[str, Any]] = []
     checks = 0
     ws = workspace.resolve()
     cur_dir = (ws / rel).parent
+    base_dir, ts_aliases = _load_ts_path_aliases(ws)
+    has_pkg_json = (ws / "package.json").is_file()
+    decl_set = declared_node or set()
+
     imp_rx = re.compile(
-        r"""(?:import\s+(?:type\s+)?(?:[^'"\n;]+\s+from\s+)?|require\s*\(\s*)['"](\.\.?/[^'"\n]+)['"]"""
+        r"""(?:import\s+(?:type\s+)?(?:[^'"\n;]+\s+from\s+)?|require\s*\(\s*)['"]([^'"\n]+)['"]"""
     )
     named_imp_rx = re.compile(
-        r"""import\s+(?:type\s+)?\{([^}]+)\}\s+from\s+['"](\.\.?/[^'"\n]+)['"]"""
+        r"""import\s+(type\s+)?\{([^}]+)\}\s+from\s+['"]([^'"\n]+)['"]"""
     )
 
-    def _resolve_target(spec: str) -> Path | None:
-        base = cur_dir / spec
+    def _probe_file(base: Path) -> Path | None:
         candidates = [
             base,
             Path(str(base) + ".ts"),
             Path(str(base) + ".tsx"),
             Path(str(base) + ".js"),
-            Path(str(base) + ".mjs"),
             Path(str(base) + ".jsx"),
+            Path(str(base) + ".mjs"),
+            Path(str(base) + ".cjs"),
+            Path(str(base) + ".d.ts"),
             base / "index.ts",
             base / "index.tsx",
             base / "index.js",
+            base / "index.jsx",
         ]
         for c in candidates:
-            if c.is_file():
-                return c
+            try:
+                cres = c.resolve()
+                if cres.is_relative_to(ws) and cres.is_file():
+                    return cres
+            except (RuntimeError, OSError, ValueError):
+                continue
         return None
+
+    def _matches_alias(spec: str) -> bool:
+        for pat, _ in ts_aliases:
+            if "*" in pat:
+                pre, suf = pat.split("*", 1)
+                if spec.startswith(pre) and spec.endswith(suf):
+                    return True
+            elif spec == pat:
+                return True
+        return False
+
+    def _resolve_target(spec: str) -> Path | None:
+        if spec.startswith(("./", "../")):
+            return _probe_file(cur_dir / spec)
+        for pat, targets in ts_aliases:
+            if "*" in pat:
+                pre, suf = pat.split("*", 1)
+                if spec.startswith(pre) and spec.endswith(suf):
+                    mid = spec[len(pre) : len(spec) - len(suf) if suf else len(spec)]
+                    for t in targets:
+                        mapped = t.replace("*", mid)
+                        found = _probe_file(base_dir / mapped)
+                        if found is not None:
+                            return found
+            elif spec == pat:
+                for t in targets:
+                    found = _probe_file(base_dir / t)
+                    if found is not None:
+                        return found
+        return None
+
+    def _npm_pkg_root(spec: str) -> str:
+        if spec.startswith("@"):
+            bits = spec.split("/")
+            return "/".join(bits[:2]) if len(bits) >= 2 else spec
+        return spec.split("/", 1)[0]
 
     for idx, line in enumerate(text.splitlines(), start=1):
         for m in imp_rx.finditer(line):
             spec = m.group(1)
-            checks += 1
-            if _resolve_target(spec) is None:
-                hallucinations.append(
-                    {
-                        "kind": "HALLUCINATED_IMPORT",
-                        "file": rel,
-                        "line": idx,
-                        "ref": spec,
-                        "message": f"Relative JS/TS import '{spec}' in '{rel}' does not exist.",
-                        "did_you_mean": [],
-                    }
-                )
+            is_rel = spec.startswith(("./", "../"))
+            is_alias = (not is_rel) and _matches_alias(spec)
+            if is_rel or is_alias:
+                checks += 1
+                if _resolve_target(spec) is None:
+                    kind_label = "Relative" if is_rel else "Aliased"
+                    hallucinations.append(
+                        {
+                            "kind": "HALLUCINATED_IMPORT",
+                            "file": rel,
+                            "line": idx,
+                            "ref": spec,
+                            "message": f"{kind_label} JS/TS import '{spec}' in '{rel}' does not exist.",
+                            "did_you_mean": [],
+                        }
+                    )
+            elif strict_deps and has_pkg_json:
+                low_spec = spec.lower()
+                if (
+                    spec.startswith(("/", "#", "http:", "https:", "data:", "virtual:", "node:"))
+                    or low_spec.endswith(_ASSET_EXTS_JS)
+                ):
+                    continue
+                pkg_root = _npm_pkg_root(spec)
+                if not pkg_root:
+                    continue
+                checks += 1
+                if pkg_root not in _NODE_BUILTIN_MODS and pkg_root not in decl_set:
+                    hallucinations.append(
+                        {
+                            "kind": "HALLUCINATED_PACKAGE",
+                            "file": rel,
+                            "line": idx,
+                            "ref": spec,
+                            "message": f"Package '{pkg_root}' is not a Node builtin or declared in package.json.",
+                            "did_you_mean": _hint(pkg_root, sorted(decl_set)),
+                        }
+                    )
 
+    imported_fns: dict[str, tuple[str, str, int, int | None]] = {}
     for nm in named_imp_rx.finditer(text):
-        names_raw = nm.group(1)
-        spec = nm.group(2)
+        is_type_imp = bool(nm.group(1))
+        names_raw = nm.group(2)
+        spec = nm.group(3)
         target_file = _resolve_target(spec)
         if target_file is None:
             continue
         target_text = target_file.read_text(encoding="utf-8", errors="ignore")
         exports, has_wildcard = _extract_js_ts_exports(target_text)
-        if has_wildcard or not exports:
-            continue
+        fn_arities = _extract_js_ts_fn_arities(target_text)
         line_no = text[: nm.start()].count("\n") + 1
         for raw_item in names_raw.split(","):
-            item = re.sub(r"^\s*type\s+", "", raw_item.strip()).strip()
-            if not item:
+            stripped_item = raw_item.strip()
+            if not stripped_item:
                 continue
-            orig_name = re.split(r"\s+as\s+", item)[0].strip()
+            item_is_type = is_type_imp or bool(re.match(r"^type\s+", stripped_item))
+            item = re.sub(r"^\s*type\s+", "", stripped_item).strip()
+            alias_parts = re.split(r"\s+as\s+", item)
+            orig_name = alias_parts[0].strip()
+            local_alias = alias_parts[-1].strip()
             if not re.fullmatch(r"[A-Za-z_$][A-Za-z0-9_$]*", orig_name):
                 continue
-            checks += 1
-            if orig_name not in exports:
-                hallucinations.append(
-                    {
-                        "kind": "HALLUCINATED_SYMBOL",
-                        "file": rel,
-                        "line": line_no,
-                        "ref": f"{spec}:{orig_name}",
-                        "message": f"Named import '{orig_name}' is not exported by '{spec}'.",
-                        "did_you_mean": _hint(orig_name, sorted(exports)),
-                    }
-                )
+            if not has_wildcard and exports:
+                checks += 1
+                if orig_name not in exports:
+                    hallucinations.append(
+                        {
+                            "kind": "HALLUCINATED_SYMBOL",
+                            "file": rel,
+                            "line": line_no,
+                            "ref": f"{spec}:{orig_name}",
+                            "message": f"Named import '{orig_name}' is not exported by '{spec}'.",
+                            "did_you_mean": _hint(orig_name, sorted(exports)),
+                        }
+                    )
+                    continue
+            if not item_is_type and orig_name in fn_arities:
+                min_a, max_a = fn_arities[orig_name]
+                imported_fns[local_alias] = (spec, orig_name, min_a, max_a)
+
+    if imported_fns:
+        stripped_text = _strip_js_comments_keep_lines(text)
+        for local_alias, (spec, orig_name, min_a, max_a) in imported_fns.items():
+            esc = re.escape(local_alias)
+            call_rx = re.compile(rf"(?<![.\w$]){esc}\s*\(")
+            for cm in call_rx.finditer(stripped_text):
+                ln_start = stripped_text.rfind("\n", 0, cm.start()) + 1
+                ln_end = stripped_text.find("\n", cm.start())
+                ln_txt = stripped_text[ln_start : ln_end if ln_end != -1 else len(stripped_text)].strip()
+                if re.match(
+                    rf"^(?:import\b|(?:export\s+)?(?:default\s+)?(?:async\s+)?function\s*\*?\s*{esc}\b|"
+                    rf"(?:export\s+)?(?:const|let|var)\s+{esc}\s*=|class\s+{esc}\b)",
+                    ln_txt,
+                ):
+                    continue
+                bal = _extract_balanced_parens(stripped_text, cm.end() - 1)
+                if bal is None:
+                    continue
+                arg_blob, close_idx = bal
+                if stripped_text[cm.start() : close_idx + 1].count("\n") > 6:
+                    continue
+                raw_args = _split_top_level_csv(arg_blob, balance_angles=False)
+                if any(a.strip().startswith("...") for a in raw_args):
+                    continue
+                n_args = len(raw_args)
+                checks += 1
+                too_few = n_args < min_a
+                too_many = max_a is not None and n_args > max_a
+                if too_few or too_many:
+                    c_line = stripped_text[: cm.start()].count("\n") + 1
+                    expect = f"{min_a}+" if max_a is None else (str(min_a) if min_a == max_a else f"{min_a}-{max_a}")
+                    hallucinations.append(
+                        {
+                            "kind": "HALLUCINATED_ARITY",
+                            "file": rel,
+                            "line": c_line,
+                            "ref": f"{local_alias}({n_args} args)",
+                            "message": f"Function '{orig_name}' from '{spec}' expects {expect} arg(s), got {n_args}.",
+                            "did_you_mean": [],
+                        }
+                    )
     return hallucinations, checks
 
 
@@ -892,6 +1373,7 @@ def check_code(
     dotted_map, stem_map, files_idx, _ = _build_module_lookup(index)
     deps_info = index.get("deps", {})
     declared_py = {str(p).lower().replace("-", "_") for p in deps_info.get("python_deps", [])}
+    declared_node = {str(p) for p in deps_info.get("node_deps", [])}
     ws = workspace.resolve()
 
     raw_files: list[str] | None = [files] if isinstance(files, str) else files
@@ -989,7 +1471,9 @@ def check_code(
             all_h.extend(hs)
             checks_total += cnt
         elif ext in (".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx"):
-            hs, cnt = _check_js_ts_imports(rel, text, ws)
+            hs, cnt = _check_js_ts_imports(
+                rel, text, ws, declared_node=declared_node, strict_deps=strict_deps
+            )
             all_h.extend(hs)
             checks_total += cnt
         elif ext in (".html", ".htm"):

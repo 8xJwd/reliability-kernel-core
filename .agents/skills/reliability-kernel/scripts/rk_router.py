@@ -89,7 +89,7 @@ _GENERIC_STOPWORDS = {
 }
 
 UI_RUBRIC: list[str] = [
-    "Use concise reusable helpers (~380-480 lines); anchor grounded bases to supporting terrain across 0..W or tapered to H (no floating objects or 90-degree vertical cuts); favor smooth bezier curves over bubble clusters with 3-plane depth around a focal light; scale <canvas> via devicePixelRatio and keep Y-up 3D.",
+    "Use concise helpers (~380-480 lines); draw back-to-front without obscuring the focal light or water reflection; anchor bases to terrain across 0..W or tapered to H (no floating objects or 90-degree cuts); favor smooth bezier curves over bubbles, devicePixelRatio canvas, and Y-up 3D.",
     "Ensure readable WCAG contrast, 0px horizontal overflow across desktop & mobile, unique DOM IDs, and working interactive controls.",
     "Verify with rk_verify.py --domain ui --runtime --capture .rk/visual --brief (add --strict-ui for layout/framing gates); inspect captured PNG or scene_map and patch minimally on failure.",
 ]

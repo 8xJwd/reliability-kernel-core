@@ -693,6 +693,30 @@ def _analyze_canvas_pixels(
         if hits > max_col_hits:
             max_col_hits = hits
     lower_vert_cut_pct = round(max_col_hits * 100.0 / lower_rows, 1)
+    slab_y0 = max(1, int(sh * 0.42))
+    slab_y1 = min(sh, int(sh * 0.85))
+    slab_x0 = max(1, int(sw * 0.08))
+    slab_x1 = min(sw, int(sw * 0.72))
+    slab_cur = slab_max = 0
+    for y in range(slab_y0, slab_y1):
+        row = y * sw
+        prev_row = (y - 1) * sw
+        flat_px = 0
+        tot_px = max(1, slab_x1 - slab_x0)
+        for x in range(slab_x0, slab_x1):
+            grad = (
+                abs(lums[row + x] - lums[row + x - 1])
+                + abs(lums[row + x] - lums[prev_row + x])
+            )
+            if grad < 2.0:
+                flat_px += 1
+        if flat_px / tot_px >= 0.90:
+            slab_cur += 1
+            if slab_cur > slab_max:
+                slab_max = slab_cur
+        else:
+            slab_cur = 0
+    flat_mid_slab_pct = round(slab_max * 100.0 / sh, 1)
     scene_map: dict[str, float] = {
         "top_luma": top_luma,
         "mid_luma": mid_luma,
@@ -712,6 +736,7 @@ def _analyze_canvas_pixels(
         "top_to_mid": top_to_mid,
         "side_to_mid": side_to_mid,
         "lower_vert_cut_pct": lower_vert_cut_pct,
+        "flat_mid_slab_pct": flat_mid_slab_pct,
         "scene_map": scene_map,
     }
     issues: list[str] = []
@@ -776,6 +801,13 @@ def _analyze_canvas_pixels(
                 "smoothly across 0..W or down to H instead of dropping vertically from the horizon."
             )
             (issues if strict_ui else warnings).append(vcut_msg)
+        if luma_std >= 10.0 and flat_mid_slab_pct >= 16.0:
+            slab_msg = (
+                f"Flat unrendered horizontal band occluding midground "
+                f"(flat_mid_slab_pct={flat_mid_slab_pct}%) — check back-to-front layer order "
+                "so hills/terrains do not cover reflective water or focal lighting."
+            )
+            (issues if strict_ui else warnings).append(slab_msg)
     return metrics, issues, warnings
 
 

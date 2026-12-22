@@ -674,3 +674,260 @@ def test_context_summarize_savings_and_cli_brief(tmp_path: Path) -> None:
     assert p.returncode == 0
     assert "SAVINGS calls=2 saved=49500/50500 tok" in p.stdout
     assert "Sonnet" in p.stdout and "Opus" in p.stdout
+
+
+def test_callers_dependency_graph_cli_and_mcp(tmp_path: Path) -> None:
+    _make_sample_project(tmp_path)
+    (tmp_path / "service.py").write_text(
+        "\n".join(
+            [
+                "from pkg.math_ops import Calculator, add_numbers",
+                "",
+                "# add_numbers(999, 999) comment should be ignored",
+                "def compute_total(x: int) -> int:",
+                "    calc = Calculator()",
+                "    return add_numbers(calc.multiply(x, 2), 1)",
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    # 1. Plain Python symbol callers (excludes def line and comment line, includes TS & imports)
+    res_add = rk_context.find_callers(tmp_path, "add_numbers")
+    assert res_add["status"] == "PASS"
+    assert any(d["path"] == "pkg/math_ops.py" for d in res_add["definitions"])
+    assert any(c["path"] == "cli_tool.py" and c["enclosing"] == "main" for c in res_add["callers"])
+    assert any(c["path"] == "service.py" and c["enclosing"] == "compute_total" for c in res_add["callers"])
+    assert all("comment should be ignored" not in c["snippet"] for c in res_add["callers"])
+    assert all(not c["snippet"].startswith("def add_numbers") for c in res_add["callers"])
+    assert res_add["est_tokens_raw"] > 0
+
+    # 2. Class.method callers
+    res_mul = rk_context.find_callers(tmp_path, "Calculator.multiply")
+    assert res_mul["status"] == "PASS"
+    assert any(c["path"] == "service.py" and "calc.multiply(" in c["snippet"] for c in res_mul["callers"])
+    assert any(c["path"] == "cli_tool.py" for c in res_mul["callers"])
+
+    # 3. TypeScript callers
+    res_ping = rk_context.find_callers(tmp_path, "ping")
+    assert res_ping["status"] == "PASS"
+    assert any(c["path"] == "web/app.ts" for c in res_ping["callers"])
+
+    # 4. Missing symbol returns FAIL cleanly
+    assert rk_context.find_callers(tmp_path, "nonexistent_fn_xyz")["status"] == "FAIL"
+
+    # 5. CLI --callers --brief
+    cli = run_py("rk_context.py", ["--workspace", str(tmp_path), "--callers", "add_numbers", "--brief"])
+    assert cli.returncode == 0
+    assert "DEF pkg/math_ops.py:L" in cli.stdout
+    assert "service.py:L" in cli.stdout
+    assert "# callers_stats:" in cli.stdout
+
+    # 6. MCP rk_context action="callers"
+    mcp_resp = rk_mcp.handle_jsonrpc_message(
+        {
+            "jsonrpc": "2.0",
+            "id": 10,
+            "method": "tools/call",
+            "params": {"name": "rk_context", "arguments": {"action": "callers", "name": "ping"}},
+        },
+        tmp_path,
+    )
+    assert mcp_resp is not None and not mcp_resp["result"]["isError"]
+    payload = json.loads(mcp_resp["result"]["content"][0]["text"])
+    assert payload["status"] == "PASS" and payload["caller_count"] >= 1
+
+
+def test_apply_patch_file_cli_and_rewrite_nudge(tmp_path: Path) -> None:
+    import importlib
+
+    if str(SCRIPTS_DIR) not in sys.path:
+        sys.path.insert(0, str(SCRIPTS_DIR))
+    rk_gate = importlib.import_module("rk_gate")
+
+    _make_sample_project(tmp_path)
+    target = tmp_path / "pkg" / "math_ops.py"
+
+    # 1. Exact + whitespace-normalized + fuzzy_anchor patch blocks
+    patch_exact = (
+        "<<<<<<< SEARCH\n"
+        "def add_numbers(x: int, y: int = 1, *, scale: int = DEFAULT_SCALE) -> int:\n"
+        "    return (x + y) * scale\n"
+        "=======\n"
+        "def add_numbers(x: int, y: int = 1, *, scale: int = DEFAULT_SCALE) -> int:\n"
+        "    return (x + y) * scale + 0\n"
+        ">>>>>>> REPLACE\n"
+    )
+    r_exact = rk_context.apply_patch_file(tmp_path, "pkg/math_ops.py", patch_exact)
+    assert r_exact["status"] == "PASS"
+    assert r_exact["tiers"] == ["exact"]
+    assert r_exact["token_reduction_pct"] > 50.0
+    assert "return (x + y) * scale + 0" in target.read_text(encoding="utf-8")
+
+    # Whitespace-normalized match
+    patch_ws = (
+        "<<<<<<< SEARCH\n"
+        "  def helper_0(val: int) -> int:\n"
+        "      return val + 0\n"
+        "=======\n"
+        "def helper_0(val: int) -> int:\n"
+        "    return val + 100\n"
+        ">>>>>>> REPLACE\n"
+    )
+    r_ws = rk_context.apply_patch_file(tmp_path, "pkg/math_ops.py", patch_ws)
+    assert r_ws["status"] == "PASS" and r_ws["tiers"] == ["whitespace_normalized"]
+
+    # Fuzzy anchor match (tiny typo in anchor)
+    patch_fz = (
+        "<<<<<<< SEARCH\n"
+        "def helper_1(val: int) -> int:\n"
+        "    return val + 1  # tiny drift comment\n"
+        "=======\n"
+        "def helper_1(val: int) -> int:\n"
+        "    return val + 101\n"
+        ">>>>>>> REPLACE\n"
+    )
+    # Use a longer block so ratio >= 0.88 and unique margin >= 0.03
+    long_f = tmp_path / "long_mod.py"
+    long_lines = [f"def fn_{i}(alpha: int, beta: int) -> int:\n    return alpha + beta + {i}\n" for i in range(15)]
+    long_f.write_text("\n".join(long_lines), encoding="utf-8")
+    patch_fz = (
+        "<<<<<<< SEARCH\n"
+        "def fn_7(alpha: int, beta: int) -> int:\n"
+        "    return alpha + beta + 7\n"
+        "\n"
+        "def fn_8(alpha: int, beta: int) -> int:\n"
+        "    return alpha + beta + 80\n"
+        "=======\n"
+        "def fn_7(alpha: int, beta: int) -> int:\n"
+        "    return alpha + beta + 7\n"
+        "\n"
+        "def fn_8(alpha: int, beta: int) -> int:\n"
+        "    return alpha + beta + 88\n"
+        ">>>>>>> REPLACE\n"
+    )
+    r_fz = rk_context.apply_patch_file(tmp_path, "long_mod.py", patch_fz)
+    assert r_fz["status"] == "PASS" and r_fz["tiers"] == ["fuzzy_anchor"]
+
+    # 2. Secret path and traversal blocked
+    (tmp_path / ".env").write_text("SECRET=1\n", encoding="utf-8")
+    assert rk_context.apply_patch_file(tmp_path, ".env", patch_exact)["status"] == "FAIL"
+    assert rk_context.apply_patch_file(tmp_path, "../escape.py", patch_exact)["status"] == "FAIL"
+
+    # 3. CLI --patch --patch-file --brief
+    pfile = tmp_path / "fix.patch"
+    pfile.write_text(
+        "<<<<<<< SEARCH\n"
+        "def helper_2(val: int) -> int:\n"
+        "    return val + 2\n"
+        "=======\n"
+        "def helper_2(val: int) -> int:\n"
+        "    return val + 202\n"
+        ">>>>>>> REPLACE\n",
+        encoding="utf-8",
+    )
+    cli = run_py(
+        "rk_context.py",
+        ["--workspace", str(tmp_path), "--patch", "pkg/math_ops.py", "--patch-file", str(pfile), "--brief"],
+    )
+    assert cli.returncode == 0
+    assert "PATCH_PASS pkg/math_ops.py applied=1/1" in cli.stdout
+    assert "out tok)" in cli.stdout
+
+    # 4. [RK-COST] full-file rewrite nudge in rk_gate.evaluate_post_tool
+    big_body = "\n".join(f"VAR_{i} = {i}" for i in range(280)) + "\n"
+    big_p = tmp_path / "big_mod.py"
+    big_p.write_text(big_body, encoding="utf-8")
+    # Brand-new creation (Overwrite=False, first write) -> silent
+    msg_new = rk_gate.evaluate_post_tool(
+        "antigravity",
+        {"toolCall": {"name": "write_file", "args": {"Path": "big_mod.py", "Overwrite": False, "Content": big_body}}},
+        tmp_path,
+    )
+    assert "[RK-COST] Full-file rewrite" not in msg_new
+
+    # Full-file rewrite (Overwrite=True, >250 lines) -> [RK-COST] nudge
+    msg_ow = rk_gate.evaluate_post_tool(
+        "antigravity",
+        {"toolCall": {"name": "write_file", "args": {"Path": "big_mod.py", "Overwrite": True, "Content": big_body}}},
+        tmp_path,
+    )
+    assert "[RK-COST] Full-file rewrite on big_mod.py (280 lines)" in msg_ow
+
+    # Small file rewrite -> silent
+    small_body = "X = 1\nY = 2\n"
+    small_p = tmp_path / "small_mod.py"
+    small_p.write_text(small_body, encoding="utf-8")
+    msg_sm = rk_gate.evaluate_post_tool(
+        "antigravity",
+        {"toolCall": {"name": "write_file", "args": {"Path": "small_mod.py", "Overwrite": True, "Content": small_body}}},
+        tmp_path,
+    )
+    assert "[RK-COST] Full-file rewrite" not in msg_sm
+
+
+def _make_ts_project(ws: Path) -> None:
+    (ws / ".rk").mkdir(parents=True, exist_ok=True)
+    (ws / "package.json").write_text(
+        json.dumps({"name": "ts-demo", "dependencies": {"zod": "^3.23.0", "@scope/real": "^1.0.0"}}) + "\n",
+        encoding="utf-8",
+    )
+    (ws / "tsconfig.json").write_text(
+        '{\n  // JSONC comment allowed\n  "compilerOptions": {\n    "baseUrl": ".",\n    "paths": {\n      "@/*": ["src/*"],\n    },\n  },\n}\n',
+        encoding="utf-8",
+    )
+    (ws / "src").mkdir(parents=True, exist_ok=True)
+    (ws / "src" / "utils.ts").write_text(
+        "\n".join(
+            [
+                "export function formatPrice(amount: number, currency = 'USD', opts?: { compact?: boolean }): string {",
+                "  return `${amount} ${currency}`;",
+                "}",
+                "export const mergeMaps = (base: Map<string, number>, extra: Map<string, number>): number => base.size + extra.size;",
+                "export function joinTags(prefix: string, ...items: string[]): string {",
+                "  return prefix + items.join(',');",
+                "}",
+                "export type PriceFmt = string;",
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+
+@pytest.mark.parametrize(
+    ("code", "expected_kind"),
+    [
+        ("import { x } from '@/ghost';\nexport const a = x;\n", "HALLUCINATED_IMPORT"),
+        ("import { nonexistentFn } from '@/utils';\nexport const a = nonexistentFn;\n", "HALLUCINATED_SYMBOL"),
+        ("import fakeLib from 'totally-fake-npm-pkg';\nexport const a = fakeLib;\n", "HALLUCINATED_PACKAGE"),
+        ("import { helper } from '@fake/scoped-lib';\nexport const a = helper;\n", "HALLUCINATED_PACKAGE"),
+        ("import { formatPrice } from '@/utils';\nexport const p = formatPrice();\n", "HALLUCINATED_ARITY"),
+        ("import { mergeMaps } from '@/utils';\nconst m = new Map<string, number>();\nexport const n = mergeMaps(m, m, m);\n", "HALLUCINATED_ARITY"),
+    ],
+)
+def test_rk_ground_ts_deep_hallucinations(tmp_path: Path, code: str, expected_kind: str) -> None:
+    _make_ts_project(tmp_path)
+    (tmp_path / "src" / "bad.ts").write_text(code, encoding="utf-8")
+    res = rk_ground.check_code(tmp_path, files=["src/bad.ts"], strict_deps=True)
+    assert res["status"] == "FAIL", res
+    assert any(h["kind"] == expected_kind for h in res["hallucinations"]), res
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        "import { formatPrice } from '@/utils';\nexport const p = formatPrice(10);\n",
+        "import { formatPrice } from '@/utils';\nexport const p = formatPrice(10, 'EUR');\n",
+        "import { z } from 'zod';\nimport { something } from 'zod/v3';\nimport { real } from '@scope/real';\nexport const ok = [z, something, real];\n",
+        "import fs from 'node:fs';\nimport path from 'path';\nexport const ok = [fs, path];\n",
+        "import { joinTags } from '@/utils';\nconst vals = ['a', 'b'];\nexport const s = joinTags('p:', 'x', 'y');\nexport const s2 = joinTags(...vals);\n",
+        "import { mergeMaps, type PriceFmt } from '@/utils';\nconst m = new Map<string, number>();\nexport const n = mergeMaps(m, m);\nexport type T = PriceFmt;\n",
+    ],
+)
+def test_rk_ground_ts_deep_valid_cases(tmp_path: Path, code: str) -> None:
+    _make_ts_project(tmp_path)
+    (tmp_path / "src" / "good.ts").write_text(code, encoding="utf-8")
+    res = rk_ground.check_code(tmp_path, files=["src/good.ts"], strict_deps=True)
+    assert res["status"] == "PASS", res

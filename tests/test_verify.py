@@ -936,3 +936,46 @@ def test_canvas_analyzer_detects_abrupt_vertical_cliff_cut() -> None:
     m_slope, iss_slope, warn_slope = rk_verify._analyze_canvas_pixels(bytes(buf_slope), w, h, strict_ui=True)
     assert m_slope["lower_vert_cut_pct"] < 30.0
     assert not any("vertical dark cutoff" in msg for msg in iss_slope + warn_slope)
+
+
+def test_canvas_analyzer_detects_flat_midground_slab_without_false_positives() -> None:
+    w, h = 160, 100
+    # 1. Solid 22%-height flat midground slab occluding water band
+    buf_slab = bytearray(w * h * 4)
+    for y in range(h):
+        for x in range(w):
+            i = (y * w + x) * 4
+            if y < 48:
+                buf_slab[i : i + 4] = bytes((220 - y * 2, 110 + (y % 40), 70 + (x % 30), 255))
+            elif y < 70:
+                buf_slab[i : i + 4] = bytes((95, 68, 92, 255))
+            else:
+                buf_slab[i : i + 4] = bytes((22 + ((x * 3) % 24), 18, 30, 255))
+
+    m_slab, iss_def, warn_def = rk_verify._analyze_canvas_pixels(bytes(buf_slab), w, h, strict_ui=False)
+    assert m_slab["flat_mid_slab_pct"] >= 16.0
+    assert any("Flat unrendered horizontal band" in wn for wn in warn_def)
+    assert not any("Flat unrendered horizontal band" in iss for iss in iss_def)
+
+    _m_strict, iss_strict, _w_strict = rk_verify._analyze_canvas_pixels(bytes(buf_slab), w, h, strict_ui=True)
+    assert any("Flat unrendered horizontal band" in iss for iss in iss_strict)
+
+    # 2. Rich landscape with shimmering water & gradient horizon -> no slab false positive
+    buf_rich = bytearray(w * h * 4)
+    for y in range(h):
+        for x in range(w):
+            i = (y * w + x) * 4
+            if y < 50:
+                buf_rich[i : i + 4] = bytes((min(255, 80 + y * 3), min(255, 60 + y * 2), min(255, 130 + (x % 25)), 255))
+            elif y < 78:
+                shimmer = 45 if (abs(x - 80) < 18 and y % 2 == 0) else 0
+                r = min(255, 180 - (y - 50) * 3 + shimmer + ((x * 5 + y * 7) % 14))
+                g = min(255, 105 - (y - 50) * 2 + shimmer)
+                b = min(255, 95 + (y - 50) * 2)
+                buf_rich[i : i + 4] = bytes((r, g, b, 255))
+            else:
+                buf_rich[i : i + 4] = bytes((18 + ((x + y) % 10), 16, 28, 255))
+
+    m_rich, iss_rich, warn_rich = rk_verify._analyze_canvas_pixels(bytes(buf_rich), w, h, strict_ui=True)
+    assert m_rich["flat_mid_slab_pct"] < 16.0
+    assert not any("Flat unrendered horizontal band" in msg for msg in iss_rich + warn_rich)

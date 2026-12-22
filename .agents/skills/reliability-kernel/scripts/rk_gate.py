@@ -4487,6 +4487,22 @@ def evaluate_post_tool(
                             f"[RK-LIVE] Thrashing guard: {rel} edited {recent_cnt}x "
                             "without passing oracle — pause and run rk_verify --brief."
                         )
+                    elif tool_name in ("write_file", "write_to_file", "Write"):
+                        raw_content = (
+                            args.get("Content")
+                            or args.get("CodeContent")
+                            or args.get("content")
+                        )
+                        if isinstance(raw_content, str):
+                            nlines = len(raw_content.splitlines())
+                            if nlines > 250 and (
+                                bool(args.get("Overwrite")) or len(same_file) >= 2
+                            ):
+                                alert_msg = (
+                                    f"[RK-COST] Full-file rewrite on {rel} ({nlines} lines) "
+                                    f"wastes output tokens — prefer targeted edit_file or "
+                                    f"rk_context.py --patch {rel} with SEARCH/REPLACE."
+                                )
             break
 
     read_tools = {"Read", "read_file", "view_file", "view_file_outline"}
