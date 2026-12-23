@@ -658,6 +658,34 @@ def test_slice_error_context_syntax_and_const_reassignment() -> None:
     assert len([ln for ln in sl_nan.splitlines() if ln.startswith("L")]) <= 60
 
 
+def test_slice_error_context_webgl_runtime_errors() -> None:
+    lines = [f"const filler_{i} = {i};" for i in range(1, 521)]
+    lines[119] = "const locSun = gl.getUniformLocation(prog, 'uSunPos');"
+    lines[299] = "gl.enableVertexAttribArray(aPos);"
+    lines[300] = "gl.vertexAttribPointer(aPos, 3, gl.FLOAT, false, 0, 0);"
+    lines[301] = "gl.uniform2fv(locSun, [0.2, 0.3, 0.4]);"
+    lines[302] = "gl.drawElements(gl.TRIANGLES, count, gl.UNSIGNED_SHORT, 0);"
+    doc = "\n".join(lines)
+
+    sl_u = rk_context.slice_error_context(
+        doc,
+        ["WebGL runtime error: GL_INVALID_OPERATION: glUniform2fv: Uniform size does not match uniform method."],
+        max_lines=100,
+    )
+    assert "L302: gl.uniform2fv" in sl_u
+    assert "L303: gl.drawElements" in sl_u
+    assert len([ln for ln in sl_u.splitlines() if ln.startswith("L")]) <= 100
+
+    sl_a = rk_context.slice_error_context(
+        doc,
+        ["WebGL runtime error: INVALID_VALUE: enableVertexAttribArray: index out of range (1281)"],
+        max_lines=100,
+    )
+    assert "L300: gl.enableVertexAttribArray" in sl_a
+    assert "L301: gl.vertexAttribPointer" in sl_a
+    assert len([ln for ln in sl_a.splitlines() if ln.startswith("L")]) <= 100
+
+
 def test_context_summarize_savings_and_cli_brief(tmp_path: Path) -> None:
     ws = tmp_path / "sav_ws"
     (ws / ".rk").mkdir(parents=True)

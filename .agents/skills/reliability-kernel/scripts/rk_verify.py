@@ -375,6 +375,30 @@ def _check_inline_js(
             referenced.add(m.group(2))
         for mid in sorted(referenced - known_ids):
             issues.append(f"Broken DOM binding: #{mid} referenced in script but missing in HTML")
+
+        sc_low = sc.lower()
+        if "gl_position" in sc_low or "getcontext('webgl" in sc_low or 'getcontext("webgl' in sc_low:
+            transposed_mul_rx = re.compile(
+                r"\[\s*[a-z]\s*\*\s*4\s*\]\s*\*\s*[a-zA-Z_$][\w$]*\[\s*[a-z]\s*\]"
+                r"\s*\+\s*[a-zA-Z_$][\w$]*\[\s*[a-z]\s*\*\s*4\s*\+\s*1\s*\]"
+                r"\s*\*\s*[a-zA-Z_$][\w$]*\[\s*4\s*\+\s*[a-z]\s*\]"
+            )
+            if transposed_mul_rx.search(sc):
+                issues.append(
+                    "WebGL matrix multiply appears transposed (row-major a[i*4]*b[j] "
+                    "with column-major WebGL matrices) — use column-major "
+                    "out[c*4+r] = a[r]*b[c*4] + a[4+r]*b[c*4+1] + a[8+r]*b[c*4+2] + a[12+r]*b[c*4+3]."
+                )
+            scalar_interleave_rx = re.compile(
+                r"\[\s*[a-z]\s*\*\s*3\s*\]\s*=\s*[\w$.]+\[\s*[a-z]\s*\]"
+                r"[\s\S]{0,60}\[\s*[a-z]\s*\*\s*3\s*\+\s*1\s*\]\s*=\s*[\w$.]+\[\s*[a-z]\s*\]"
+            )
+            if scalar_interleave_rx.search(sc):
+                issues.append(
+                    "WebGL VBO upload appears to scalar-interleave p[i],n[i],c[i] instead "
+                    "of vec3 tuples — use 3 separate non-interleaved ARRAY_BUFFERs "
+                    "(vboP, vboN, vboC) with stride=0."
+                )
     return issues
 
 
@@ -893,6 +917,12 @@ def _analyze_canvas_pixels(
                 "so hills/terrains do not cover reflective water or focal lighting."
             )
             (issues if strict_ui else warnings).append(slab_msg)
+        if flat_mid_slab_pct >= 25.0 and mid_edge_pct < 3.0:
+            issues.append(
+                f"Primary 3D/2D subject appears missing — canvas shows mostly flat empty "
+                f"plane (flat_mid_slab_pct={flat_mid_slab_pct}%, mid_edge_pct={mid_edge_pct}%) "
+                "— verify sceneMesh drawElements index count > 0 and camera target."
+            )
         if top_luma < 210.0 and mid_blown_white_pct >= 6.0:
             blown_msg = (
                 f"Overexposed/clipped pure-white highlights in subject "

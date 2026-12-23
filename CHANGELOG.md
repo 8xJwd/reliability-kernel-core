@@ -4,6 +4,22 @@ All notable changes to **`reliability-kernel-core`** are documented in this file
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.2.2] - 2026-12-23
+
+### Added
+- **Verified Pure-WebGL Starter Reference (`references/webgl-mini.md`, `0 B` always-on tax)**:
+  - Added compact 30-line column-major matrix math (`mat4Mul`, `perspective` with `f = Math.max(400, camDist * 3.5)`, `lookAt`) and 3 separate non-interleaved VBO uploads (`vboP`, `vboN`, `vboC`, `stride=0`), keeping wide seabed/horizon slabs out of `sceneMesh` and vivid blue-teal `[0.10, 0.36, 0.58]` water in `waterMesh`.
+  - `rk_router.py` exposes `reference_hint: ".agents/skills/reliability-kernel/references/webgl-mini.md"` when `domain == "ui"` and 3D/WebGL tokens match (leaving `QUALITY_RUBRICS["ui"]` identical across UI queries).
+- **Static WebGL Anti-Hallucination Checks & Empty-Plane Hard-Fail (`rk_verify.py`, `rk_context.py`)**:
+  - `rk_verify.py` `_check_inline_js()` catches transposed row-major `mul()` (`a[i*4]*b[j] + a[i*4+1]*b[4+j]`) and scalar-interleaved VBO uploads (`buf[i*3] = p[i]`) statically before runtime.
+  - `rk_verify.py` `_analyze_canvas_pixels()` promotes missing-subject empty planes (`flat_mid_slab_pct >= 25.0` and `mid_edge_pct < 3.0`) to hard `issues` even when `strict_ui=False`.
+  - `rk_context.py` `slice_error_context()` prioritizes WebGL runtime API lines (`gl.uniform*`, `getUniformLocation`, `getAttribLocation`, `enableVertexAttribArray`, `vertexAttribPointer`, `drawElements`, `blendFunc`).
+  - Added unit tests in `tests/test_verify.py`, `tests/test_grounding_and_context.py`, and `tests/test_router_reqs.py`.
+
+### Changed
+- **README Benchmark Cleanup (Option 1)**:
+  - Removed the noisy single-run `v1.2.1` raw-WebGL poster (`docs/assets/bench_3d_3scenes.png`) from the headline scorecard and documented the honest 4-run (12-pair) raw-WebGL stress-test aggregate (`4/12` vs `1/12` PASS, `-24.8%` USD, `0` vs `2` truncated, `14` vs `25` objective defects) inside a collapsed `<details>` block.
+
 ## [1.2.1] - 2026-12-23
 
 ### Added

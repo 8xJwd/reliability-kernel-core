@@ -1104,3 +1104,78 @@ def test_canvas_analyzer_detects_zfight_striping() -> None:
     m_sm, iss_sm, warn_sm = rk_verify._analyze_canvas_pixels(bytes(buf_smooth), w, h, strict_ui=True)
     assert m_sm["zfight_stripe_pct"] < 0.2
     assert not any("z-fighting/striping detected" in msg for msg in iss_sm + warn_sm)
+
+
+def test_canvas_analyzer_hard_fails_missing_subject_empty_plane() -> None:
+    w, h = 160, 100
+    # Gradient dusk sky top + flat blue water plane covering lower half (missing subject)
+    buf = bytearray(w * h * 4)
+    for y in range(h):
+        for x in range(w):
+            i = (y * w + x) * 4
+            if y < 44:
+                r = 60 + y * 3
+                g = 72 + y * 2
+                b = 128 + (x % 6)
+                buf[i : i + 4] = bytes((min(255, r), min(255, g), min(255, b), 255))
+            else:
+                buf[i : i + 4] = bytes((72, 168, 224, 255))
+
+    m, iss_def, _warn_def = rk_verify._analyze_canvas_pixels(bytes(buf), w, h, strict_ui=False)
+    assert m["flat_mid_slab_pct"] >= 25.0
+    assert m["mid_edge_pct"] < 3.0
+    assert any("Primary 3D/2D subject appears missing" in msg for msg in iss_def)
+
+
+def test_static_html_oracle_catches_webgl_transposed_mul_and_scalar_interleave(
+    tmp_path: Path,
+) -> None:
+    ws = tmp_path / "gl_static"
+    ws.mkdir()
+    bad_p = ws / "bad_gl.html"
+    bad_p.write_text(
+        "<!DOCTYPE html><html><head><meta name='viewport' content='width=device-width,initial-scale=1'>"
+        "<title>Bad GL</title></head><body><canvas id='c'></canvas><script>"
+        "const dpr = window.devicePixelRatio || 1; void dpr;"
+        "const gl = document.getElementById('c').getContext('webgl');"
+        "function mul(a, b) { const o = new Float32Array(16);"
+        "  for (let i = 0; i < 4; i++) for (let j = 0; j < 4; j++)"
+        "    o[i*4+j] = a[i*4]*b[j] + a[i*4+1]*b[4+j] + a[i*4+2]*b[8+j] + a[i*4+3]*b[12+j];"
+        "  return o; }"
+        "function upload(m) { const buf = new Float32Array(m.p.length * 3);"
+        "  for (let i = 0; i < m.p.length; i++) { buf[i*3] = m.p[i]; buf[i*3+1] = m.n[i]; buf[i*3+2] = m.c[i]; }"
+        "  return buf; }"
+        "void gl; void mul; void upload;"
+        "</script></body></html>",
+        encoding="utf-8",
+    )
+    res_bad = rk_verify.verify_ui(ws, "bad_gl.html")
+    joined_bad = "\n".join(res_bad["checks"][0]["issues"])
+    assert res_bad["passed"] is False
+    assert "matrix multiply appears transposed" in joined_bad
+    assert "scalar-interleave" in joined_bad
+
+    good_p = ws / "good_gl.html"
+    good_p.write_text(
+        "<!DOCTYPE html><html><head><meta name='viewport' content='width=device-width,initial-scale=1'>"
+        "<title>Good GL</title></head><body><canvas id='c'></canvas><script>"
+        "const dpr = window.devicePixelRatio || 1; void dpr;"
+        "const gl = document.getElementById('c').getContext('webgl');"
+        "function mat4Mul(a, b) { const o = new Float32Array(16);"
+        "  for (let c = 0; c < 4; c++) for (let r = 0; r < 4; r++)"
+        "    o[c*4+r] = a[r]*b[c*4] + a[4+r]*b[c*4+1] + a[8+r]*b[c*4+2] + a[12+r]*b[c*4+3];"
+        "  return o; }"
+        "function uploadMesh(m) {"
+        "  const vboP = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, vboP);"
+        "  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(m.p), gl.STATIC_DRAW);"
+        "  const vboN = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, vboN);"
+        "  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(m.n), gl.STATIC_DRAW);"
+        "  const vboC = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, vboC);"
+        "  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(m.c), gl.STATIC_DRAW);"
+        "  return { vboP, vboN, vboC }; }"
+        "void gl; void mat4Mul; void uploadMesh;"
+        "</script></body></html>",
+        encoding="utf-8",
+    )
+    res_good = rk_verify.verify_ui(ws, "good_gl.html")
+    assert res_good["passed"] is True, res_good

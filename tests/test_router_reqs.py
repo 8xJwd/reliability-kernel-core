@@ -487,10 +487,12 @@ def test_fast_path_analytical_questions_skip_zero_skip_nag(tmp_path: Path) -> No
     assert any("--strict-ui" in item for item in r_3d["quality_rubric"])
     assert all("lookAt" not in item for item in r_3d["quality_rubric"])
     assert all("getContext('webgl2')" not in item for item in r_3d["quality_rubric"])
+    assert r_3d.get("reference_hint") == ".agents/skills/reliability-kernel/references/webgl-mini.md"
     assert len(json.dumps(rk_router._compact_cli_view("Build interactive 3D WebGL French Chateau", r_3d))) < 1500
 
     r_site = rk_router.route("Build flagship smartphone web landing page", {})
     assert r_site["quality_rubric"] == r_3d["quality_rubric"]
+    assert "reference_hint" not in r_site
     assert any("devicePixelRatio" in item for item in r_site["quality_rubric"])
     assert any("--strict-ui" in item for item in r_site["quality_rubric"])
     assert len(json.dumps(rk_router._compact_cli_view("Build flagship smartphone web landing page", r_site))) < 1500

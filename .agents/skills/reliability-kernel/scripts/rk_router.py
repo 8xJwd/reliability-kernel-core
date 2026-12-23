@@ -89,7 +89,7 @@ _GENERIC_STOPWORDS = {
 }
 
 UI_RUBRIC: list[str] = [
-    "Use concise helpers (~380-480 lines); draw back-to-front without obscuring focal light/water; anchor bases across 0..W; multiply albedo by (ambient+diffuse) so materials never clip white; for 3D WebGL use per-vertex colors (aCol), bounding-box auto-framing (>=14% margin), and depth-buffer; for 2D use bezier curves with devicePixelRatio.",
+    "Use concise helpers (~380-480 lines); draw back-to-front without obscuring focal light/water; multiply albedo by (ambient+diffuse) so materials never clip white; for 3D WebGL use a single shader program + CSS sky gradient (alpha:true) + separate scene/water meshes, per-vertex aCol, and bounding-box auto-framing (>=14% margin); for 2D use bezier curves with devicePixelRatio.",
     "Ensure readable WCAG contrast, 0px horizontal overflow across desktop & mobile, unique DOM IDs, and working interactive controls.",
     "Verify with rk_verify.py --domain ui --runtime --capture .rk/visual --brief (add --strict-ui for layout/framing gates); inspect captured PNG or scene_map and patch minimally on failure.",
 ]
@@ -416,6 +416,8 @@ def route(
         decision["toolbox_rule"] = (
             "Suggested tools match query keywords; they are not the only ones available in toolbox."
         )
+    if domain == "ui" and (tok_set & {"3d", "webgl", "shader", "mesh"}):
+        decision["reference_hint"] = ".agents/skills/reliability-kernel/references/webgl-mini.md"
     if scope_disc is not None:
         decision["scope_discernment"] = scope_disc
     return decision
@@ -445,7 +447,7 @@ def _compact_cli_view(query: str, decision: dict[str, Any]) -> dict[str, Any]:
     }
     if decision.get("quarantined_alert"):
         out["quarantined_alert"] = True
-    for k in ("selected_skills", "selected_mcp_lazy", "verified_lessons", "scope_discernment", "toolbox", "toolbox_rule"):
+    for k in ("selected_skills", "selected_mcp_lazy", "verified_lessons", "scope_discernment", "toolbox", "toolbox_rule", "reference_hint"):
         if decision.get(k):
             out[k] = decision[k]
     if decision.get("repo_map"):

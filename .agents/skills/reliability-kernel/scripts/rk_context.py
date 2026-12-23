@@ -1717,6 +1717,8 @@ def slice_error_context(
         patterns.extend([r"shade", r"light", r"normal", r"sunDir", r"ambient", r"litCol", r"fragColor"])
     if any(k in low for k in ("crop", "margin", "z-fighting", "striping", "coplanar", "camera")):
         patterns.extend([r"dist\b", r"target\b", r"persp\b", r"fov\b", r"drawElements", r"WATER_Y", r"frame\s*\("])
+    if any(k in low for k in ("webgl", "gluniform", "invalid_operation", "invalid_value", "enablevertexattribarray", "vertexattribpointer", "drawarrays", "drawelements", "no buffer is bound", "1281", "1282", "shader", "program")):
+        high_patterns.extend([r"gl\.uniform\w*\s*\(", r"getUniformLocation", r"getAttribLocation", r"enableVertexAttribArray", r"disableVertexAttribArray", r"vertexAttribPointer", r"gl\.draw(?:Arrays|Elements)", r"blendFunc", r"uAlpha|uEmissive"])
     if any(k in low for k in ("canvas", "phone", "screen", "dot", "render", "draw", "castle", "chateau", "tree", "roof", "tower")):
         patterns.extend([r"function\s+(?:draw|render|shade|project|build|paint)\w*\s*\("])
     if not patterns and not high_patterns:

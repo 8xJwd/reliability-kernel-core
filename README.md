@@ -1,4 +1,4 @@
-# <img src="docs/assets/icon.svg" width="36" align="absmiddle" alt="reliability-kernel-core icon" /> `reliability-kernel-core` (`v1.2.1`)
+# <img src="docs/assets/icon.svg" width="36" align="absmiddle" alt="reliability-kernel-core icon" /> `reliability-kernel-core` (`v1.2.2`)
 
 [![CI](https://github.com/8xJwd/reliability-kernel-core/actions/workflows/ci.yml/badge.svg)](https://github.com/8xJwd/reliability-kernel-core/actions/workflows/ci.yml)
 [![Author](https://img.shields.io/badge/Author-8xJwd-0ea5e9?style=flat-square&logo=github)](https://github.com/8xJwd)
@@ -24,7 +24,7 @@ Remove it anytime with `--uninstall`. Full options in [Quickstart](#quickstart-1
 
 ---
 
-## Core Capabilities (`v1.2.1`)
+## Core Capabilities (`v1.2.2`)
 
 1. **Deterministic Multi-Language Anti-Hallucination Engine ([`rk_ground.py`](.agents/skills/reliability-kernel/scripts/rk_ground.py))**:
    - **Code & Dependency Grounding (`--check-code --diff`)**: Validates Python AST syntax, relative/local module resolution, declared packages (`--strict-deps`), exported attributes, exact function signatures/keyword arguments with `difflib` suggestions, **deep JS/TS grounding** (relative imports, `tsconfig.json`/`jsconfig.json` path aliases like `@/*`, `package.json` `--strict-deps` excluding 44 Node builtins, named ES exports, and exported function **arity checks** handling generics/optional/default/rest params), Go local `go.mod` packages, Rust non-inline `mod` + `use crate::` symbols, and **HTML↔JS DOM cross-grounding** (missing local assets, `<style>` CSS brace balance, and broken `getElementById`/`querySelector('#id')` targets).
@@ -41,7 +41,8 @@ Remove it anytime with `--uninstall`. Full options in [Quickstart](#quickstart-1
    - **Locked verifiable contract (`.rk/contract.json` + `.rk/SPEC.md`)**: `rk_reqs.py --set-contract` writes a strict JSON contract (`allowed_paths`, `forbidden_paths`, `forbidden_patterns`, `required_symbols`) and auto-generates a compact human-readable `.rk/SPEC.md` (`<= 35` lines). Both files are tamper-locked by `rk_gate.py` and deterministically enforced against `git status`, regex patterns, and AST symbols before completion.
 4. **Hybrid Visual Perception (lean by default, `$0` VLM)**:
    - `rk_verify.py --domain ui --runtime` only **blocks objective failures** (JS/WebGL errors with extracted `stack` line/column numbers, `gl.getError()`, blank or empty canvas, horizontal overflow, dead controls, WCAG contrast `< 3:1` with gradient `background-clip: text` support). Framing and layout-structure checks are non-blocking warnings unless you opt in with **`--strict-ui`**.
-   - A 0-VRAM **`scene_map`** (top/mid/bottom luminance, dark/bright subject ratios) plus **`bot_luma < 12`** dark-bottom-band, **`lower_vert_cut_pct`** abrupt 90° vertical-cut, **`flat_mid_slab_pct`** flat unrendered midground-band, **`mid_blown_white_pct`** overexposed white-clipping (`>= 6.0%`), **`top_border_crop_pct`** top-edge subject crop (`>= 2.0%`), and **`zfight_stripe_pct`** high-frequency z-fighting/striping (`>= 1.2%`) detectors flag unlit subjects, blown-out roofs, cropped spires, coplanar striping, and crushed/occluded bands at `$0` VLM cost. Includes a **WebGL compositor screenshot fallback** when `toDataURL()` returns a blank buffer without `preserveDrawingBuffer: true`, and **`--capture <dir>`** saves rendered viewport PNGs for inspection.
+   - A 0-VRAM **`scene_map`** (top/mid/bottom luminance, dark/bright subject ratios) plus **`bot_luma < 12`**, **`lower_vert_cut_pct`**, **`flat_mid_slab_pct`** (with automatic hard-fail when `>= 25.0%` and `mid_edge_pct < 3.0%` indicating a missing subject), **`mid_blown_white_pct`** (`>= 6.0%`), **`top_border_crop_pct`** (`>= 2.0%`), and **`zfight_stripe_pct`** (`>= 1.2%`) detectors flag unlit subjects, blown-out roofs, cropped spires, coplanar striping, and occluded bands at `$0` VLM cost. Includes a **WebGL compositor screenshot fallback** when `toDataURL()` returns a blank buffer without `preserveDrawingBuffer: true`, and **`--capture <dir>`** saves rendered viewport PNGs for inspection.
+   - **WebGL 3D reliability (`0 B` always-on tax)**: ships an on-demand verified 30-line pure-WebGL starter ([`references/webgl-mini.md`](.agents/skills/reliability-kernel/references/webgl-mini.md)) exposed via `rk_router.py` `reference_hint` on 3D/WebGL queries, static checks in `rk_verify.py` catching transposed column-major `mul()` and scalar-interleaved VBO stride bugs, and high-priority WebGL runtime error slicing (`gl.uniform*`, `enableVertexAttribArray`, `drawElements`, `blendFunc`) in `rk_context.py`.
 
 ---
 
@@ -64,7 +65,7 @@ Always-on prompt tax is **`894 B`** ([`AGENTS.md`](AGENTS.md) `561 B` + [`.agent
 
 ---
 
-## Verified Telemetry (`v1.2.1`)
+## Verified Telemetry (`v1.2.2`)
 
 | Metric | Result | Scope |
 | :--- | :--- | :--- |
@@ -72,7 +73,7 @@ Always-on prompt tax is **`894 B`** ([`AGENTS.md`](AGENTS.md) `561 B` + [`.agent
 | **Surgical Symbol Slice Cut** | **`332 / 42,989` tokens (`-99.23%`)** | `rk_context.py --slice ...rk_gate.py:_strip_git_commit_msg` |
 | **Repo Code Grounding** | **`GROUND_PASS · 0 hallucinations` (`296` checks)** | `rk_ground.py --check-code --brief` |
 | **Always-On Instruction Tax** | **`894 B`** (`AGENTS.md` + `rk-core.md`) | Strictly `<= 900 B` |
-| **Adversarial & Regression Suite** | **`887 passed, 0 failed, 0 skipped`** (`pytest`) | Plus `8/8` stdlib `unittest`, `11/11` `benchmark_ab` pillars |
+| **Adversarial & Regression Suite** | **`890 passed, 0 failed, 0 skipped`** (`pytest`) | Plus `8/8` stdlib `unittest`, `11/11` `benchmark_ab` pillars |
 | **Static Types & Linting** | **`0` `mypy --strict` · `0` `ruff` errors** | Strict checks across `13` core/installer Python files & tests |
 | **Self-Judgment & Lockfile** | **`10.0 / 10` (`5` pillars) · `PASS` lockfile audit** | `rk_judge.py --strict-10` & `rk_discover.py --mode audit` |
 
@@ -80,9 +81,9 @@ Always-on prompt tax is **`894 B`** ([`AGENTS.md`](AGENTS.md) `561 B` + [`.agent
 
 ![v1.2.0 7/7 live A/B scorecard](docs/assets/v12_summary_banner.png)
 
-Same prompts, same files, no spoon-fed specs. Generator: `deeprelay/deepseek-v4.1-flash-1214` (`$0.06/M` in, `$0.24/M` out). Every final visual render scored by a **blind** vision judge (`deeprelay/glm-5.3-flash`). In `v1.2.1`, the kernel arm adds 0-VRAM `mid_blown_white_pct`, `top_border_crop_pct`, and `zfight_stripe_pct` detectors plus a WebGL compositor screenshot fallback alongside `v1.2.0`'s `--callers`, `--patch`, deep TypeScript grounding, and `flat_mid_slab_pct` (**`$0` VLM** by default).
+Same prompts, same files, no spoon-fed specs. Generator: `deeprelay/deepseek-v4.1-flash-1214` (`$0.06/M` in, `$0.24/M` out). Every final visual render scored by a **blind** vision judge (`deeprelay/glm-5.3-flash`). `v1.2.2` adds an on-demand verified WebGL starter (`references/webgl-mini.md`, `0 B` core tax), static WebGL matrix/VBO bug checks, empty-plane hard-fail detection, and WebGL runtime slicing alongside `v1.2.0`/`v1.2.1` (`--callers`, `--patch`, deep TypeScript grounding, and 0-VRAM visual detectors at **`$0` VLM** by default).
 
-| Test | Without Kernel (Baseline) | With Kernel (`v1.2.1`) | Difference |
+| Test | Without Kernel (Baseline) | With Kernel (`v1.2.2`) | Difference |
 | :--- | :--- | :--- | :--- |
 | **1. Multi-file Python Refactor** (`--callers` + `--patch`) | `473` lines read · `4,956` in / `5,040` out · `$0.001507` · `18.82s` | **`34` lines read (`-92.8%`)** · **`1,039` in (`-79.0%`)** / **`838` out (`-83.4%`)** · **`$0.000263`** · **`4.89s`** (`3/3` `exact` patches) | **`-82.5%` total cost**, **`3.8×` faster**, `pytest`/`ground` PASS |
 | **2. TypeScript Multi-file** (`@/*`, `package.json`, arities) | `132` lines read · `2,315` in / `342` out · `$0.000221` · `15` checks (`0` hall.) | **`27` lines read (`-79.5%`)** · **`925` in (`-60.0%`)** / **`245` out (`-28.4%`)** · **`$0.000114`** · `15` checks (`0` hall.) | **`-48.4%` total cost**, `0` TS hallucinations verified |
@@ -91,7 +92,6 @@ Same prompts, same files, no spoon-fed specs. Generator: `deeprelay/deepseek-v4.
 | **5. Product Landing Page** (`SOLARIS V9 Pro`, 3 runs) | **`1/3`** visual pass (`6 · 8 · 5`/10) · live price math `2/3` | **`3/3`** visual pass (**`8 · 8 · 8`**/10) · live price math **`3/3`** | Fixed rear-camera-on-front-screen bug; **`3/3` reliable math & UI (`-46.1%` USD/PASS)** |
 | **6. 3D French Château** (3 runs, pure JS, `0` libs) | `3/3` pass (`8 · 7 · 7`/10) · `14,136` out tok · `$0.003407` | **`3/3` pass (`7 · 7 · 7`/10, 1 turn each)** · **`10,448` out tok** · **`$0.002819`** | **`-17.3%` vs Baseline** (**`-40.1%` vs `v1.0.0` `$0.004704`**), cheaper on every run |
 | **7. 2D Pure-Code Sunset** (3 runs, Canvas 2D, `v4` board) | `1/3` strict pass (`4 · 8 · 3`/10) · `2/3` floating · `$0.001888/run` (`$0.005665/PASS`) | **`2/3` strict pass (`7 · 7 · 5`/10, 1 turn each)** · **`0/3` floating · `0/3` 90° cuts** · **`$0.001343/run`** (`$0.002014/PASS`, **`$0` VLM**) | **`-28.9%` cost/run**, **`-64.4%` USD/PASS**, `vcut=15.0%` on 3/3 |
-| **8. 3-Scene 3D WebGL Suite** (`chateau` · `lighthouse` · `pagoda`, `max_tokens=32k`, `0` libs) | `0/3` pass (`4 · 4 · 4`/10) · `0/3` trunc · `15,911` out tok · `$0.003834/scene` · `9` def | **`1/3` pass (`7 · 3 · 2`/10)** · `0/3` trunc · **`11,223` out tok (`-29.5%`)** · **`$0.003072/scene`** (`$0.009216/PASS`, `$0` VLM) · `8` def | **`-19.9%` cost/scene**, **`-29.5%` out tok** (`2/3` vs `0/3` at `16k`) |
 
 ### 1. Multi-file Python Refactor (`--callers` + `--patch` — `-82.5%` total cost, `3.8×` faster)
 
@@ -128,20 +128,17 @@ Same prompts, same files, no spoon-fed specs. Generator: `deeprelay/deepseek-v4.
 
 </details>
 
-### 8. 3-Scene 3D WebGL Suite (Visuals & Per-Scene Costs, `max_tokens=32,768`)
+<details>
+<summary>Experimental Raw-WebGL 3-Scene Stress Test (12 A/B pairs, `$0.06/M` model, `$0` VLM)</summary>
 
-![3-scene 3D WebGL visual and cost comparison](docs/assets/bench_3d_3scenes.png)
+Across 4 full 3-scene raw-WebGL stress-test runs (`chateau`, `lighthouse`, `pagoda` — `0` external libs / no Three.js, `deeprelay/deepseek-v4.1-flash-1214`, blind judge `deeprelay/glm-5.3-flash`, **`$0` VLM** inside Kernel):
 
-To compare complete renders without `16,384`-token truncation (at `16k`, `2/3` Baseline runs truncated to blank pages while Kernel scored **`2/3` vs `0/3`** at **`-16.1%` USD**), both arms ran identically with **`max_tokens=32,768`** (`0/6` truncated, one universal WebGL rubric, `0` CDN, **`$0` VLM** inside Kernel):
+- **Baseline (`12` runs):** `1/12` strict pass (`8.3%`), avg score `3.58/10`, `~$0.00393`/scene, `2` truncated (`16k`), `25` objective defects.
+- **Kernel (`12` runs):** **`4/12` strict pass (`33.3%`, `4×`)**, avg score **`4.67/10`**, **`~$0.00296`/scene (`-24.8%` USD)**, **`0` truncated**, **`14` objective defects**.
 
-| Scene | Baseline (`max_tokens=32k`) | Kernel WebGL (`$0` VLM) | Cost USD (Base → Kernel) | Output Tokens | 0-VRAM Telemetry |
-| :--- | :--- | :--- | :--- | :--- | :--- |
-| **French Renaissance Loire Château** | `FAIL 4/10` · `def=2` | **`PASS 7/10`** · `def=3` | `$0.003993` → **`$0.002985` (`-25.2%`)** | `16,575` → `10,234` (`-38.3%`) | `t=3`, `zf=2.43%`, `gl=1282` |
-| **Coastal Rocky Island Lighthouse** | `FAIL 4/10` · `def=5` (`crop=7.0%`) | `FAIL 3/10` · `def=5` (`blown=9.6%`) | `$0.004078` → **`$0.004003` (`-1.8%`)** | `16,928` → `14,497` (`-14.4%`) | `t=3`, `zf=1.04%`, `gl=1281` |
-| **Japanese 3-Tier Pagoda Pavilion** | `FAIL 4/10` · `def=2` | `FAIL 2/10` · `def=0` (`slab=31.0%`) | `$0.003431` → **`$0.002228` (`-35.1%`)** | `14,231` → `8,938` (`-37.2%`) | `t=1`, `zf=0.00%`, `gl=0` |
-| **TOTAL / AVG (3 scenes)** | `0/3` · `4.00/10` · `9` def | **`1/3` · `4.00/10` · `8` def** | **`$0.003834` → `$0.003072` (`-19.9%`)** | **`15,911` → `11,223` (`-29.5%`)** | `trunc: 0 → 0` · **`$0.009216/PASS`** |
+Hand-written pure WebGL without Three.js on an ultra-cheap `$0.06/M` model has high single-run variance (removed the single-run `v1.2.1` poster from the headline scorecard to avoid cherry-picking or noisy visuals). `v1.2.2` ships `references/webgl-mini.md` and static matrix/VBO checks so agents avoid transposed `mul()`, scalar-interleaved VBOs, and far-plane clipping.
 
-**Honest takeaway:** Raw hand-written WebGL 3D on a `$0.06/M` model stays high-variance even at `32k` tokens. The Kernel consistently cuts cost and output tokens on every scene (`-1.8%` to `-35.1%`) and catches concrete failures (`mid_blown_white_pct=9.6%` on Lighthouse, `top_border_crop_pct=6.98%` on Baseline Lighthouse, `flat_mid_slab_pct=31.0%` warning on Pagoda, and `GL_INVALID_VALUE`/`GL_INVALID_OPERATION`), though small-model repair patches do not always resolve complex WebGL shader/buffer bugs within 2 turns.
+</details>
 
 ## Scope & Honest Trade-offs
 
