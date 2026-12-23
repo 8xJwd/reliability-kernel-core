@@ -4,6 +4,15 @@ All notable changes to **`reliability-kernel-core`** are documented in this file
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.2.4] - 2026-12-23
+
+### Added
+- **Photographic Pure-WebGL Starter Upgrade (`references/webgl-mini.md`, `0 B` always-on tax)**:
+  - Added HiDPI `window.devicePixelRatio` resize helper (capped at `2×`), cohesive golden-hour / day / night CSS sky presets matched to `uHorizonCol`, and a copy-ready single-program GLSL fragment shader featuring directional sun key (`max(dot(N, L), 0.0) * 0.88`), warm grazing rim light (`0.14`), waterline contact AO (`0.86..1.0`), Fresnel reflective ocean/moat/pond shading with animated sun-glitter path, and radial water horizon fade (`uWaterFade = 210.0`).
+  - Standardized circular `waterMesh` (`radius = 240`, 48 segments) at `y = 0.0`, heroic 3/4 framing (`fov = 40°`, `yaw = 0.56`, `pitch = 0.27`, `far = Math.max(600, camDist * 4.5)`), and camera-facing foreground composition (`+z` / `+x`) so bridges, piers, parterre gardens, and lanterns sit unobstructed over open reflective water.
+- **3-Scene 3D WebGL 2× Retina Benchmark (`docs/assets/bench_3d_3scenes.png`)**:
+  - Live `max_tokens=32,768` A/B run (`deeprelay/deepseek-v4.1-flash-1214`, `2560×1600` 2× Retina captures, blind judge `deeprelay/glm-5.3-flash`, `$0` VLM inside Kernel): **`3/3` vs `0/3` PASS**, **`8.00` vs `2.67/10` (`+5.33`)**, **`$0.003747` vs `$0.003890`/scene (`-3.7%`)**, **`14,150` vs `16,144` out tokens (`-12.3%`)**, **`73.90s` vs `85.14s` (`-13.2%`)**, **`1` vs `13` objective defects (`-92.3%`)**, and **`0` crashes / `0` empty frames (`gl=0` 3/3)**.
+
 ## [1.2.3] - 2026-12-23
 
 ### Added
