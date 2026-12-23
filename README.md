@@ -79,7 +79,7 @@ Always-on prompt tax is **`894 B`** ([`AGENTS.md`](AGENTS.md) `561 B` + [`.agent
 
 ## Live A/B Proof: Without Kernel vs With Kernel (Every Test)
 
-![v1.2.0 7/7 live A/B scorecard](docs/assets/v12_summary_banner.png)
+![v1.2.4 7/7 live A/B scorecard](docs/assets/v12_summary_banner.png)
 
 Same prompts, same files, no spoon-fed specs. Generator: `deeprelay/deepseek-v4.1-flash-1214` (`$0.06/M` in, `$0.24/M` out). Every final visual render scored by a **blind** vision judge (`deeprelay/glm-5.3-flash`). `v1.2.4` upgrades `references/webgl-mini.md` (**`0 B`** always-on tax, **`$0` VLM** by default) with HiDPI DPR scaling, directional sun-key + rim + contact-AO shading, circular Fresnel reflective water faded into `uHorizonCol`, cohesive golden-hour CSS sky, heroic 3/4 framing, and unobstructed foreground composition.
 
@@ -90,7 +90,7 @@ Same prompts, same files, no spoon-fed specs. Generator: `deeprelay/deepseek-v4.
 | **3. Multi-file Code** (`settlement/processor.py`) | `793` lines read · `8,937` in / `607` out · `$0.000682` · `pytest`/`mypy`/`ruff` PASS | **`40` lines read (`-95.0%`)** · **`1,164` in (`-87.0%`)** / `712` out · **`$0.000241`** · `contract LOCKED ✓` | **`-64.7%` cost**, `4/4` helpers, `0` hallucinations |
 | **4. Code Optimization** (`inventory/reconcile.py`, `O(n²) → O(n)`) | `584.4 ms` before → `4.8 ms` (`121.2×`) · `734` lines read · `49` SLOC · `$0.000607` | **`5.8 ms` (`99.9×`)** · **`65` lines read (`-91.1%`)** · **`37` SLOC** · **`$0.000169`** · `contract LOCKED ✓` | **`-72.2%` cost**, `CC 8 → 4`, shorter code matching existing signature |
 | **5. Product Landing Page** (`SOLARIS V9 Pro`, 3 runs) | **`1/3`** visual pass (`6 · 8 · 5`/10) · live price math `2/3` | **`3/3`** visual pass (**`8 · 8 · 8`**/10) · live price math **`3/3`** | Fixed rear-camera-on-front-screen bug; **`3/3` reliable math & UI (`-46.1%` USD/PASS)** |
-| **6. 3D French Château** (3 runs, pure JS, `0` libs) | `3/3` pass (`8 · 7 · 7`/10) · `14,136` out tok · `$0.003407` | **`3/3` pass (`7 · 7 · 7`/10, 1 turn each)** · **`10,448` out tok** · **`$0.002819`** | **`-17.3%` vs Baseline** (**`-40.1%` vs `v1.0.0` `$0.004704`**), cheaper on every run |
+| **6. 3D French Château** (3 runs, pure WebGL, `max_tokens=32k`, `2× Retina`, `v1.2.4`, `0` libs) | `0/3` pass (`4 · 4 · 4`/10) · `15,820` out tok · `$0.003812` (`N/A`/PASS) | **`2/3` pass (`8 · 8 · 4`/10, `gl=0` 3/3)** · `17,292` out tok · `$0.004723` (`$0.007084`/PASS) | **`+2.67/10` score**, `5 → 2` def (`-60%`); `+23.9%` USD/run due to `R2` 2-strikes recovery (`R1`: **`-5.0%`**) |
 | **7. 2D Pure-Code Sunset** (3 runs, Canvas 2D, `v4` board) | `1/3` strict pass (`4 · 8 · 3`/10) · `2/3` floating · `$0.001888/run` (`$0.005665/PASS`) | **`2/3` strict pass (`7 · 7 · 5`/10, 1 turn each)** · **`0/3` floating · `0/3` 90° cuts** · **`$0.001343/run`** (`$0.002014/PASS`, **`$0` VLM**) | **`-28.9%` cost/run**, **`-64.4%` USD/PASS**, `vcut=15.0%` on 3/3 |
 | **8. 3-Scene 3D WebGL Suite** (`chateau` · `lighthouse` · `pagoda`, `max_tokens=32k`, `2× Retina`, `v1.2.4`, `0` libs) | `0/3` pass (`2 · 2 · 4`/10) · `13` def · `gl=1280` + dark void · `$0.003890/scene` (`N/A`/PASS) | **`3/3` pass (`8 · 8 · 8`/10)** · **`1` def · `0` crashes (`gl=0` 3/3)** · **`$0.003747/scene`** (`$0.003747/PASS`, **`$0` VLM**) | **`+5.33/10` score**, **`-3.7%` cost/scene**, **`-12.3%` out tok** |
 
@@ -114,9 +114,20 @@ Same prompts, same files, no spoon-fed specs. Generator: `deeprelay/deepseek-v4.
 
 ![3-run smartphone stability matrix](docs/assets/stability_smartphone_3runs.png)
 
-### 6. 3D French Château (`chateau_3d.html`, 3 runs — `3/3` PASS, `-17.3%` cost)
+### 6. 3D French Château (`chateau_3d.html`, 3 independent runs — `v1.2.4` Pure WebGL, `0/3 → 2/3` PASS)
 
-![3-run 3D chateau v1.0.1 comparison](docs/assets/stability_chateau3d_3runs.png)
+![3-run 3D chateau v1.2.4 comparison](docs/assets/stability_chateau3d_3runs.png)
+
+Re-tested in **`v1.2.4`** (`max_tokens=32,768`, `2560×1600` 2× Retina captures, `deeprelay/deepseek-v4.1-flash-1214`, blind judge `deeprelay/glm-5.3-flash`, **`$0` VLM** inside Kernel), replacing the obsolete `v1.0.1` run:
+
+| Run | Baseline (`32k`) | Kernel `v1.2.4` (`$0` VLM) | Cost USD (Base → Kernel) | Output Tokens | 0-VRAM Defects |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **Run R1** | `FAIL 4/10` (orange fog, no moat) | **`PASS 8/10`** (`t=3`, `gl=0`) | `$0.003853` → **`$0.003661` (`-5.0%`)** | `15,991` → `12,537` (`-21.6%`) | `1` → `1` |
+| **Run R2** | `FAIL 4/10` (striped dry slab) | **`PASS 8/10`** (`t=5`, `gl=0`, 2-strikes recovery) | `$0.004234` → `$0.006958` (`+64.3%`) | `17,579` → `25,398` (`+44.5%`) | `1` → `1` |
+| **Run R3** | `FAIL 4/10` (fog washout, `4/6` dead) | `4/10` (`t=1`, `gl=0`, clean render) | `$0.003348` → `$0.003549` (`+6.0%`) | `13,890` → `13,940` (`+0.4%`) | `3` → **`0`** |
+| **TOTAL / AVG (3 runs)** | `0/3` · `4.00/10` · `5` def | **`2/3` · `6.67/10` (+2.67) · `2` def** | `$0.003812` → `$0.004723` (`+23.9%`) | `15,820` → `17,292` (`+9.3%`) | **`5` → `2` (`-60.0%`)** |
+
+*Honest cost note:* average cost per run was `+23.9%` higher because `R2` hit a duplicate-`let` JS bug that triggered the 2-strikes breaker rebuild (`t=5`, recovering from crash to **`PASS 8/10`**). `R1` was **`-5.0%` cheaper**, `0/3` Kernel runs crashed (`gl=0` on 3/3), and USD/PASS was **`$0.007084`** (vs `N/A` on Baseline with `0/3` passes).
 
 ### 7. 2D Pure-Code Sunset (`sunset_2d.html`, 3 runs — `2/3` vs `1/3`, `-28.9%` cost, `$0` VLM)
 
