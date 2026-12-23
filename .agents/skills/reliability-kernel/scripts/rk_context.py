@@ -1713,8 +1713,10 @@ def slice_error_context(
         patterns.extend([r"function\s+draw\w*\s*\(", r"rock|tree|sun|water"])
     if any(k in low for k in ("contrast", "wcag", "transparent", "headline", "text", "h1", "cta")):
         patterns.extend([r"<h1", r"h1\s*\{", r"color\s*:", r"text-fill-color", r"background-clip", r"opacity"])
-    if any(k in low for k in ("black", "unlit", "dark", "shadow", "light", "normal", "shade", "sun")):
-        patterns.extend([r"shade", r"light", r"normal", r"sunDir", r"ambient"])
+    if any(k in low for k in ("black", "unlit", "dark", "shadow", "light", "normal", "shade", "sun", "overexposed", "clipped", "albedo", "diffuse")):
+        patterns.extend([r"shade", r"light", r"normal", r"sunDir", r"ambient", r"litCol", r"fragColor"])
+    if any(k in low for k in ("crop", "margin", "z-fighting", "striping", "coplanar", "camera")):
+        patterns.extend([r"dist\b", r"target\b", r"persp\b", r"fov\b", r"drawElements", r"WATER_Y", r"frame\s*\("])
     if any(k in low for k in ("canvas", "phone", "screen", "dot", "render", "draw", "castle", "chateau", "tree", "roof", "tower")):
         patterns.extend([r"function\s+(?:draw|render|shade|project|build|paint)\w*\s*\("])
     if not patterns and not high_patterns:

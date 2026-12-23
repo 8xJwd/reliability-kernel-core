@@ -979,3 +979,128 @@ def test_canvas_analyzer_detects_flat_midground_slab_without_false_positives() -
     m_rich, iss_rich, warn_rich = rk_verify._analyze_canvas_pixels(bytes(buf_rich), w, h, strict_ui=True)
     assert m_rich["flat_mid_slab_pct"] < 16.0
     assert not any("Flat unrendered horizontal band" in msg for msg in iss_rich + warn_rich)
+
+
+def test_canvas_analyzer_detects_overexposed_white_clipping() -> None:
+    w, h = 160, 100
+    # 1. Normal sky (top_luma < 210) with blown-out pure-white #FFFFFF roof slab in subject center
+    buf_blown = bytearray(w * h * 4)
+    for y in range(h):
+        for x in range(w):
+            i = (y * w + x) * 4
+            if 48 <= x < 112 and 34 <= y < 60:
+                buf_blown[i : i + 4] = bytes((255, 255, 255, 255))
+            elif y < 55:
+                buf_blown[i : i + 4] = bytes((80 + (y % 40), 130 + (x % 35), 185 + (y % 30), 255))
+            else:
+                buf_blown[i : i + 4] = bytes((60 + (x % 30), 105 + (y % 25), 135 + (x % 30), 255))
+
+    m_bl, iss_def, warn_def = rk_verify._analyze_canvas_pixels(bytes(buf_blown), w, h, strict_ui=False)
+    assert m_bl["mid_blown_white_pct"] >= 6.0
+    assert any("Overexposed/clipped pure-white" in wn for wn in warn_def)
+    assert not any("Overexposed/clipped pure-white" in iss for iss in iss_def)
+
+    _m_st, iss_st, _w_st = rk_verify._analyze_canvas_pixels(bytes(buf_blown), w, h, strict_ui=True)
+    assert any("Overexposed/clipped pure-white" in iss for iss in iss_st)
+
+    # 2. Properly shaded limestone + dark slate roof + blue sky -> zero clipping
+    buf_ok = bytearray(w * h * 4)
+    for y in range(h):
+        for x in range(w):
+            i = (y * w + x) * 4
+            if 48 <= x < 112 and 34 <= y < 48:
+                buf_ok[i : i + 4] = bytes((48 + (x % 12), 64 + (y % 10), 90 + (x % 12), 255))
+            elif 48 <= x < 112 and 48 <= y < 66:
+                buf_ok[i : i + 4] = bytes((216 + (x % 12), 200 + (y % 10), 174 + (x % 10), 255))
+            elif y < 55:
+                buf_ok[i : i + 4] = bytes((80 + (y % 40), 130 + (x % 35), 185 + (y % 30), 255))
+            else:
+                buf_ok[i : i + 4] = bytes((60 + (x % 30), 105 + (y % 25), 135 + (x % 30), 255))
+
+    m_ok, iss_ok, warn_ok = rk_verify._analyze_canvas_pixels(bytes(buf_ok), w, h, strict_ui=True)
+    assert m_ok["mid_blown_white_pct"] < 2.0
+    assert not any("Overexposed/clipped pure-white" in msg for msg in iss_ok + warn_ok)
+
+
+def test_canvas_analyzer_detects_top_border_crop() -> None:
+    w, h = 160, 100
+    # 1. Smooth dusk sky with a bright red/cream tower slicing straight through y=0..3
+    buf_crop = bytearray(w * h * 4)
+    for y in range(h):
+        for x in range(w):
+            i = (y * w + x) * 4
+            if 68 <= x < 92 and y < 78:
+                band = (y // 10) % 2
+                rgb = (210, 52, 46) if band == 0 else (240, 234, 222)
+                buf_crop[i : i + 4] = bytes((*rgb, 255))
+            elif y < 55:
+                buf_crop[i : i + 4] = bytes((38 + (y // 3), 52 + (y // 2), 96 + (y // 4), 255))
+            else:
+                buf_crop[i : i + 4] = bytes((42 + (x % 16), 88 + (y % 12), 112 + (x % 14), 255))
+
+    m_crop, iss_def, warn_def = rk_verify._analyze_canvas_pixels(bytes(buf_crop), w, h, strict_ui=False)
+    assert m_crop["top_border_crop_pct"] >= 2.0
+    assert any("Top-edge subject crop detected" in wn for wn in warn_def)
+    assert not any("Top-edge subject crop detected" in iss for iss in iss_def)
+
+    _m_st, iss_st, _w_st = rk_verify._analyze_canvas_pixels(bytes(buf_crop), w, h, strict_ui=True)
+    assert any("Top-edge subject crop detected" in iss for iss in iss_st)
+
+    # 2. Clean sky top with centered subject well below y=15% -> top_border_crop_pct == 0.0
+    buf_clean = bytearray(w * h * 4)
+    for y in range(h):
+        for x in range(w):
+            i = (y * w + x) * 4
+            if 68 <= x < 92 and 22 <= y < 78:
+                band = (y // 10) % 2
+                rgb = (210, 52, 46) if band == 0 else (240, 234, 222)
+                buf_clean[i : i + 4] = bytes((*rgb, 255))
+            elif y < 55:
+                buf_clean[i : i + 4] = bytes((38 + (y // 3), 52 + (y // 2), 96 + (y // 4), 255))
+            else:
+                buf_clean[i : i + 4] = bytes((42 + (x % 16), 88 + (y % 12), 112 + (x % 14), 255))
+
+    m_ok, iss_ok, warn_ok = rk_verify._analyze_canvas_pixels(bytes(buf_clean), w, h, strict_ui=True)
+    assert m_ok["top_border_crop_pct"] == 0.0
+    assert not any("Top-edge subject crop detected" in msg for msg in iss_ok + warn_ok)
+
+
+def test_canvas_analyzer_detects_zfight_striping() -> None:
+    w, h = 160, 100
+    # 1. Alternating high-contrast 2px stripes across center subject -> z-fighting detected
+    buf_zf = bytearray(w * h * 4)
+    for y in range(h):
+        for x in range(w):
+            i = (y * w + x) * 4
+            if 44 <= x < 116 and 28 <= y < 72:
+                val = 215 if ((x // 2) % 2 == 0) else 32
+                buf_zf[i : i + 4] = bytes((val, val, val + 12, 255))
+            elif y < 50:
+                buf_zf[i : i + 4] = bytes((48 + (y % 24), 68 + (y % 20), 118 + (x % 20), 255))
+            else:
+                buf_zf[i : i + 4] = bytes((46 + (x % 14), 66 + (y % 14), 86 + (x % 16), 255))
+
+    m_zf, iss_def, warn_def = rk_verify._analyze_canvas_pixels(bytes(buf_zf), w, h, strict_ui=False)
+    assert m_zf["zfight_stripe_pct"] >= 1.2
+    assert any("z-fighting/striping detected" in wn for wn in warn_def)
+    assert not any("z-fighting/striping detected" in iss for iss in iss_def)
+
+    _m_st, iss_st, _w_st = rk_verify._analyze_canvas_pixels(bytes(buf_zf), w, h, strict_ui=True)
+    assert any("z-fighting/striping detected" in iss for iss in iss_st)
+
+    # 2. Smooth shaded subject gradient -> zfight_stripe_pct < 0.2
+    buf_smooth = bytearray(w * h * 4)
+    for y in range(h):
+        for x in range(w):
+            i = (y * w + x) * 4
+            if 44 <= x < 116 and 28 <= y < 72:
+                shade = 70 + int((x - 44) * 1.8)
+                buf_smooth[i : i + 4] = bytes((shade, min(255, shade + 10), min(255, shade + 24), 255))
+            elif y < 50:
+                buf_smooth[i : i + 4] = bytes((48 + (y % 24), 68 + (y % 20), 118 + (x % 20), 255))
+            else:
+                buf_smooth[i : i + 4] = bytes((46 + (x % 14), 66 + (y % 14), 86 + (x % 16), 255))
+
+    m_sm, iss_sm, warn_sm = rk_verify._analyze_canvas_pixels(bytes(buf_smooth), w, h, strict_ui=True)
+    assert m_sm["zfight_stripe_pct"] < 0.2
+    assert not any("z-fighting/striping detected" in msg for msg in iss_sm + warn_sm)

@@ -665,9 +665,11 @@ def _analyze_canvas_pixels(
     top_luma = round(sum(top_band_vals) / max(1, len(top_band_vals)), 1)
     mid_luma = round(sum(mid_band_vals) / max(1, len(mid_band_vals)), 1)
     bot_luma = round(sum(bot_band_vals) / max(1, len(bot_band_vals)), 1)
-    mid_dark = mid_bright = mid_px = 0
+    mid_dark = mid_bright = mid_blown = mid_px = 0
     for y in range(mid_y0, mid_y1):
         row = y * sw
+        sy = int(y * height / sh)
+        src_row_off = sy * width * 4
         for x in range(mid_x0, mid_x1):
             lv = lums[row + x]
             mid_px += 1
@@ -675,8 +677,20 @@ def _analyze_canvas_pixels(
                 mid_dark += 1
             elif lv > 200.0:
                 mid_bright += 1
+            sx = int(x * width / sw)
+            pi = src_row_off + sx * 4
+            rr, gg, bb, aa = rgba[pi], rgba[pi + 1], rgba[pi + 2], rgba[pi + 3]
+            if aa < 255:
+                af = aa / 255.0
+                inv = 1.0 - af
+                rr = int(rr * af + bg_rgb[0] * inv)
+                gg = int(gg * af + bg_rgb[1] * inv)
+                bb = int(bb * af + bg_rgb[2] * inv)
+            if rr >= 248 and gg >= 248 and bb >= 248:
+                mid_blown += 1
     mid_dark_pct = round(mid_dark * 100.0 / max(1, mid_px), 1)
     mid_bright_pct = round(mid_bright * 100.0 / max(1, mid_px), 1)
+    mid_blown_white_pct = round(mid_blown * 100.0 / max(1, mid_px), 1)
     low_y0 = int(sh * 0.55)
     low_y1 = max(low_y0 + 1, int(sh * 0.95))
     low_x0 = max(1, int(sw * 0.12))
@@ -717,6 +731,74 @@ def _analyze_canvas_pixels(
         else:
             slab_cur = 0
     flat_mid_slab_pct = round(slab_max * 100.0 / sh, 1)
+
+    def _comp_rgb(px: int, py: int) -> tuple[int, int, int]:
+        pi = (py * width + px) * 4
+        r, g, b, a = rgba[pi], rgba[pi + 1], rgba[pi + 2], rgba[pi + 3]
+        if a < 255:
+            af = a / 255.0
+            inv = 1.0 - af
+            return (
+                int(r * af + bg_rgb[0] * inv),
+                int(g * af + bg_rgb[1] * inv),
+                int(b * af + bg_rgb[2] * inv),
+            )
+        return (r, g, b)
+
+    def _avg_corner(x0: int, x1: int, y_lim: int) -> tuple[float, float, float]:
+        rs = gs = bs = cnt = 0
+        for py in range(y_lim):
+            for px in range(x0, x1, 2):
+                r, g, b = _comp_rgb(px, py)
+                rs += r
+                gs += g
+                bs += b
+                cnt += 1
+        inv_cnt = 1.0 / max(1, cnt)
+        return (rs * inv_cnt, gs * inv_cnt, bs * inv_cnt)
+
+    top_rows_crop = min(4, height)
+    lx0 = int(width * 0.02)
+    lx1 = max(lx0 + 1, int(width * 0.10))
+    rx0 = int(width * 0.90)
+    rx1 = max(rx0 + 1, int(width * 0.98))
+    lc = _avg_corner(lx0, lx1, top_rows_crop)
+    rc = _avg_corner(rx0, rx1, top_rows_crop)
+    corner_diff = abs(lc[0] - rc[0]) + abs(lc[1] - rc[1]) + abs(lc[2] - rc[2])
+    crop_hits = crop_tot = 0
+    if corner_diff < 55.0:
+        cx0 = int(width * 0.15)
+        cx1 = int(width * 0.85)
+        for py in range(top_rows_crop):
+            for px in range(cx0, cx1, 2):
+                r, g, b = _comp_rgb(px, py)
+                dl = abs(r - lc[0]) + abs(g - lc[1]) + abs(b - lc[2])
+                dr = abs(r - rc[0]) + abs(g - rc[1]) + abs(b - rc[2])
+                crop_tot += 1
+                if min(dl, dr) > 80.0:
+                    crop_hits += 1
+    top_border_crop_pct = round(crop_hits * 100.0 / max(1, crop_tot), 2)
+
+    zf_rev = zf_pix = 0
+    zx0 = int(width * 0.15) + 2
+    zx1 = int(width * 0.85) - 2
+    zy0 = int(height * 0.18)
+    zy1 = int(height * 0.82)
+    for py in range(zy0, zy1, 4):
+        for px in range(zx0, zx1, 2):
+            r0, g0, b0 = _comp_rgb(px - 2, py)
+            r1, g1, b1 = _comp_rgb(px, py)
+            r2, g2, b2 = _comp_rgb(px + 2, py)
+            l0 = 0.299 * r0 + 0.587 * g0 + 0.114 * b0
+            l1 = 0.299 * r1 + 0.587 * g1 + 0.114 * b1
+            l2 = 0.299 * r2 + 0.587 * g2 + 0.114 * b2
+            d1 = l1 - l0
+            d2 = l2 - l1
+            zf_pix += 1
+            if d1 * d2 < 0.0 and abs(d1) > 28.0 and abs(d2) > 28.0:
+                zf_rev += 1
+    zfight_stripe_pct = round(zf_rev * 100.0 / max(1, zf_pix), 2)
+
     scene_map: dict[str, float] = {
         "top_luma": top_luma,
         "mid_luma": mid_luma,
@@ -737,6 +819,9 @@ def _analyze_canvas_pixels(
         "side_to_mid": side_to_mid,
         "lower_vert_cut_pct": lower_vert_cut_pct,
         "flat_mid_slab_pct": flat_mid_slab_pct,
+        "mid_blown_white_pct": mid_blown_white_pct,
+        "top_border_crop_pct": top_border_crop_pct,
+        "zfight_stripe_pct": zfight_stripe_pct,
         "scene_map": scene_map,
     }
     issues: list[str] = []
@@ -808,6 +893,27 @@ def _analyze_canvas_pixels(
                 "so hills/terrains do not cover reflective water or focal lighting."
             )
             (issues if strict_ui else warnings).append(slab_msg)
+        if top_luma < 210.0 and mid_blown_white_pct >= 6.0:
+            blown_msg = (
+                f"Overexposed/clipped pure-white highlights in subject "
+                f"(mid_blown_white_pct={mid_blown_white_pct}%) — multiply albedo by "
+                "(ambient + diffuse) instead of adding raw sun RGB."
+            )
+            (issues if strict_ui else warnings).append(blown_msg)
+        if top_border_crop_pct >= 2.0:
+            crop_msg = (
+                f"Top-edge subject crop detected "
+                f"(top_border_crop_pct={top_border_crop_pct}%) — pull camera distance "
+                "back or auto-frame from scene bounding box so the top has >=14% sky margin."
+            )
+            (issues if strict_ui else warnings).append(crop_msg)
+        if zfight_stripe_pct >= 1.2:
+            zf_msg = (
+                f"High-frequency z-fighting/striping detected on canvas "
+                f"(zfight_stripe_pct={zfight_stripe_pct}%) — avoid drawing overlapping "
+                "meshes twice or coplanar slabs; use per-vertex colors and near>=0.3."
+            )
+            (issues if strict_ui else warnings).append(zf_msg)
     return metrics, issues, warnings
 
 
@@ -1347,6 +1453,27 @@ def _verify_html_runtime(
                                     cm, c_iss, c_warn = _analyze_canvas_pixels(
                                         rgba_buf, cw, ch, bg_rgb=bg_rgb, strict_ui=strict_ui
                                     )
+                                    # WebGL without preserveDrawingBuffer=true clears the backbuffer
+                                    # after rAF; retry on the real compositor screenshot before flagging blank.
+                                    if (
+                                        not csamp.get("needsScreenshot")
+                                        and int(cm.get("unique_buckets") or 0) < 6
+                                    ):
+                                        cidx = int(csamp.get("idx") or 0)
+                                        try:
+                                            png_fb: bytes = page.locator("canvas").nth(cidx).screenshot(type="png")
+                                            dec_fb = _decode_png_rgba(png_fb)
+                                            if dec_fb is not None:
+                                                fw, fh, fbuf = dec_fb
+                                                cm_fb, iss_fb, warn_fb = _analyze_canvas_pixels(
+                                                    fbuf, fw, fh, bg_rgb=bg_rgb, strict_ui=strict_ui
+                                                )
+                                                if int(cm_fb.get("unique_buckets") or 0) > int(
+                                                    cm.get("unique_buckets") or 0
+                                                ):
+                                                    cm, c_iss, c_warn = cm_fb, iss_fb, warn_fb
+                                        except Exception:
+                                            pass
                                     canvas_metrics = cm
                                     issues.extend(c_iss)
                                     warnings.extend(c_warn)

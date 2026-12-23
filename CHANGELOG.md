@@ -4,6 +4,21 @@ All notable changes to **`reliability-kernel-core`** are documented in this file
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.2.1] - 2026-12-23
+
+### Added
+- **0-VRAM 3D WebGL Visual Detectors & Compositor Fallback (`rk_verify.py`, `tests/test_verify.py`)**:
+  - Added `mid_blown_white_pct` (`>= 6.0%` when `top_luma < 210.0`) detecting overexposed/clipped `#FFFFFF` highlights in shaded subjects.
+  - Added `top_border_crop_pct` (`>= 2.0%`) detecting subjects slicing through the top viewport border against uniform/gradient skies.
+  - Added `zfight_stripe_pct` (`>= 1.2%`, per-step luminance reversal threshold `> 28.0`) detecting high-frequency coplanar z-fighting/striping without altering `scene_map`'s 5 keys.
+  - Added a WebGL compositor screenshot fallback in the runtime oracle when `toDataURL()` yields a blank buffer (`unique_buckets < 6`) on canvases without `preserveDrawingBuffer: true`.
+  - Added 3 deterministic unit tests in `tests/test_verify.py`: `test_canvas_analyzer_detects_overexposed_white_clipping`, `test_canvas_analyzer_detects_top_border_crop`, and `test_canvas_analyzer_detects_zfight_striping`.
+- **3D Lighting, Framing & Z-Fighting Slicing Guidance (`rk_context.py`, `rk_router.py`)**:
+  - `rk_context.py` `slice_error_context()` adds cues for `overexposed`, `clipped`, `albedo`, `diffuse`, `crop`, `margin`, `z-fighting`, `striping`, `coplanar`, and `camera` mapping directly to shader/camera/water lines.
+  - `rk_router.py` `UI_RUBRIC[0]` emphasizes multiplicative shading (`albedo * (ambient + diffuse)`), per-vertex colors (`aCol`), bounding-box auto-framing (`>= 14%` margin), and depth-buffered WebGL for 3D alongside bezier curves for 2D.
+- **3-Scene 3D WebGL Visual & Cost Benchmark (`docs/assets/bench_3d_3scenes.png`)**:
+  - Added full honest A/B comparison across `chateau`, `lighthouse`, and `pagoda` at **`max_tokens=32,768`** (`0/6` truncated, `deeprelay/deepseek-v4.1-flash-1214`, blind judge `deeprelay/glm-5.3-flash`, `$0` VLM inside Kernel): **`1/3` vs `0/3` pass**, **`-19.9%` avg cost/scene** (`$0.003072` vs `$0.003834`), **`-29.5%` avg output tokens** (`11,223` vs `15,911`), **`8` vs `9` objective defects**. Also documents the `16k` truncation run (`2/3` vs `0/3` pass, `-16.1%` cost, `2/3` Baseline truncated).
+
 ## [1.2.0] - 2026-12-22
 
 ### Added
