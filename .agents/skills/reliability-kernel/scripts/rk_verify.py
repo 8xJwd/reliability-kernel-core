@@ -805,7 +805,7 @@ def _analyze_canvas_pixels(
 
     zf_rev = zf_pix = 0
     zx0 = int(width * 0.15) + 2
-    zx1 = int(width * 0.85) - 2
+    zx1 = int(width * 0.85) - 4
     zy0 = int(height * 0.18)
     zy1 = int(height * 0.82)
     for py in range(zy0, zy1, 4):
@@ -813,13 +813,22 @@ def _analyze_canvas_pixels(
             r0, g0, b0 = _comp_rgb(px - 2, py)
             r1, g1, b1 = _comp_rgb(px, py)
             r2, g2, b2 = _comp_rgb(px + 2, py)
+            r3, g3, b3 = _comp_rgb(px + 4, py)
             l0 = 0.299 * r0 + 0.587 * g0 + 0.114 * b0
             l1 = 0.299 * r1 + 0.587 * g1 + 0.114 * b1
             l2 = 0.299 * r2 + 0.587 * g2 + 0.114 * b2
+            l3 = 0.299 * r3 + 0.587 * g3 + 0.114 * b3
             d1 = l1 - l0
             d2 = l2 - l1
+            d3 = l3 - l2
             zf_pix += 1
-            if d1 * d2 < 0.0 and abs(d1) > 28.0 and abs(d2) > 28.0:
+            if (
+                d1 * d2 < 0.0
+                and d2 * d3 < 0.0
+                and abs(d1) > 28.0
+                and abs(d2) > 28.0
+                and abs(d3) > 28.0
+            ):
                 zf_rev += 1
     zfight_stripe_pct = round(zf_rev * 100.0 / max(1, zf_pix), 2)
 

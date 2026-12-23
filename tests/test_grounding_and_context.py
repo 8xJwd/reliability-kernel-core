@@ -686,6 +686,39 @@ def test_slice_error_context_webgl_runtime_errors() -> None:
     assert len([ln for ln in sl_a.splitlines() if ln.startswith("L")]) <= 100
 
 
+def test_slice_and_patch_antigravity_crash_guards() -> None:
+    lines = [f"const filler_{i} = {i};" for i in range(1, 301)]
+    lines[251] = "  const rot = (x, z) => [x, z];"
+    lines[268] = "  const p1 = rot(-1, 1);"
+    doc = "\n".join(lines)
+    sl = rk_context.slice_error_context(
+        doc,
+        ["Runtime JS error at 1280x800: pageerror: rot is not defined (L269:12)"],
+        max_lines=160,
+    )
+    assert "L252:   const rot = (x, z) => [x, z];" in sl
+    assert "L269:   const p1 = rot(-1, 1);" in sl
+
+    # No-op block rejected
+    out_noop, app_noop = rk_context.apply_search_replace_blocks("const a = 1;\n", [("const a = 1;", "const a = 1;")])
+    assert out_noop == "const a = 1;\n" and app_noop == []
+
+    # Stray conflict marker in replacement rejected (prevents injecting SyntaxError '===')
+    out_bad, app_bad = rk_context.apply_search_replace_blocks(
+        "const a = 1;\n",
+        [("const a = 1;", "const a = 2;\n=======\nconst b = 3;")],
+    )
+    assert out_bad == "const a = 1;\n" and app_bad == []
+
+    # Accidental L123: prefixes copied from slice_error_context() stripped cleanly
+    out_pfx, app_pfx = rk_context.apply_search_replace_blocks(
+        "const a = 1;\nconst b = 2;\n",
+        [("L1: const a = 1;\nL2: const b = 2;", "L1: const a = 10;\nL2: const b = 20;")],
+    )
+    assert out_pfx == "const a = 10;\nconst b = 20;\n"
+    assert len(app_pfx) == 1 and app_pfx[0]["tier"] == "exact"
+
+
 def test_context_summarize_savings_and_cli_brief(tmp_path: Path) -> None:
     ws = tmp_path / "sav_ws"
     (ws / ".rk").mkdir(parents=True)

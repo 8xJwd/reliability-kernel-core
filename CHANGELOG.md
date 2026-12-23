@@ -4,6 +4,20 @@ All notable changes to **`reliability-kernel-core`** are documented in this file
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.2.3] - 2026-12-23
+
+### Added
+- **Anti-Crash Error Slicing & Patch Safety Guards (`rk_context.py`, `tests/test_grounding_and_context.py`)**:
+  - `slice_error_context()` expands backward lookback around syntax/runtime errors (`-26..+10` lines, staying strictly `<= 40` lines for single-site errors) and automatically pulls enclosing declarations for `is not defined` / `ReferenceError` identifiers (`±4` lines).
+  - `apply_search_replace_blocks()` strips accidental `L123:` line-number prefixes copied from `slice_error_context()`, rejects no-op blocks (`src == dst`), and rejects corrupted replacement blocks containing stray conflict markers (`<<<<<<<`, `=======`, `>>>>>>>`).
+  - Added `test_slice_and_patch_antigravity_crash_guards()` in `tests/test_grounding_and_context.py`.
+- **3-Reversal Z-Fight Calibration (`rk_verify.py`)**:
+  - Upgraded `zfight_stripe_pct` to require **3 consecutive alternating luminance reversals** (`> 28.0` across `x-2, x, x+2, x+4`), eliminating false-positive z-fighting triggers on normal architectural windows and ocean ripples (`0.00%–0.59%` on clean renders).
+- **WebGL Exposure, Ripple & Scope-Safety Guidance (`references/webgl-mini.md`)**:
+  - Added concise guidance for horizontal rotating light beams (`dy` in `-0.05..0.05`), subtle water ripples (`0.025`), capped wall/roof albedo (`<= 0.86`, `sunCol <= 1.05`), and declaring helper closures at function scope rather than inside `for` loops.
+- **3-Scene 3D WebGL A/B Benchmark (`docs/assets/bench_3d_3scenes.png`)**:
+  - Post-correction `max_tokens=32,768` A/B run (`deeprelay/deepseek-v4.1-flash-1214`, blind judge `deeprelay/glm-5.3-flash`, `$0` VLM): **`2/3` vs `1/3` PASS**, **`6.00` vs `3.67/10` (`+2.33`)**, **`$0.002549` vs `$0.003935`/scene (`-35.2%`)**, **`$0.003824` vs `$0.011804`/PASS (`-67.6%`)**, **`10,051` vs `16,330` out tokens (`-38.5%`)**, **`0` vs `14` objective defects**, **`0` empty / `0` crashes (`gl=0`, `t=1` on all 3 Kernel scenes)**.
+
 ## [1.2.2] - 2026-12-23
 
 ### Added

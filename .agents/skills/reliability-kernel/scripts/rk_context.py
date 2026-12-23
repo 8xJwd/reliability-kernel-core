@@ -1541,7 +1541,18 @@ def apply_search_replace_blocks(
     for raw_src, raw_dst in blocks:
         src = raw_src.replace("\r\n", "\n")
         dst = raw_dst.replace("\r\n", "\n")
-        if not src:
+        # Strip accidental L123: line-number prefixes copied from slice_error_context()
+        pfx_rx = re.compile(r"^L\d+:[ \t]?")
+        src_nonempty = [ln for ln in src.split("\n") if ln.strip()]
+        if src_nonempty and all(pfx_rx.match(ln) for ln in src_nonempty):
+            src = "\n".join(pfx_rx.sub("", ln) for ln in src.split("\n"))
+            dst_nonempty = [ln for ln in dst.split("\n") if ln.strip()]
+            if dst_nonempty and all(pfx_rx.match(ln) for ln in dst_nonempty):
+                dst = "\n".join(pfx_rx.sub("", ln) for ln in dst.split("\n"))
+        if not src or src == dst:
+            continue
+        # Reject corrupted replacement blocks containing stray conflict markers
+        if re.search(r"^(?:<{5,}|={5,}|>{5,})(?:[ \t].*)?$", dst, re.MULTILINE):
             continue
         # Tier 1: exact substring match
         if src in updated:
@@ -1683,12 +1694,25 @@ def slice_error_context(
     for m in line_rx.finditer(joined):
         ln_no = int(m.group(1))
         if 1 <= ln_no <= n:
-            for k in range(max(1, ln_no - 15), min(n, ln_no + 15) + 1):
+            for k in range(max(1, ln_no - 26), min(n, ln_no + 10) + 1):
                 wanted.add(k)
 
     if is_syntax_or_runtime:
         if "assignment to constant" in low:
             wanted.update(_find_const_reassignments(lines))
+        if "is not defined" in low or "referenceerror" in low:
+            missing_ids = {
+                m.group(1)
+                for m in re.finditer(r"\b([A-Za-z_$][A-Za-z0-9_$]*)\s+is not defined", joined)
+            }
+            for ident in missing_ids:
+                decl_rx = re.compile(
+                    rf"\b(?:const|let|var|function)\s+{re.escape(ident)}\b"
+                )
+                for idx, ln in enumerate(lines, start=1):
+                    if decl_rx.search(ln):
+                        for k in range(max(1, idx - 4), min(n, idx + 4) + 1):
+                            wanted.add(k)
         if any(tok in low for tok in ("nan", "could not be parsed as a color", "addcolorstop")):
             color_rx = re.compile(
                 r"(?:function\s+|const\s+|let\s+)(?:mix\w*|lerp\w*|rgb\w*|hsl\w*|color\w*|palette\w*)\s*[=(]",

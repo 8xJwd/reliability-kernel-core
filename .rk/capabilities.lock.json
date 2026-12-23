@@ -6,11 +6,11 @@
     },
     "skill:reliability-kernel": {
       "path": "agents/skills/reliability-kernel/SKILL.md",
-      "sha256": "sha256:9cdf5b4a7d96f87d063ba16c0a12143bd65eb7a4b1cf8a3968a0e3b1761309ee"
+      "sha256": "sha256:18224ffc49d8849e8472856e5c41752e3da40e2bdb3d285f65a21c973aa34d45"
     }
   },
   "gate_sha256": "sha256:5d0b78e70e40a31d51baabef418fce8a8acc40d17ce2dd972610d086072eeddc",
-  "locked_at_utc": "2026-12-23T12:59:23Z",
+  "locked_at_utc": "2026-12-23T14:37:22Z",
   "quarantined": {},
   "schema_version": "1.0.0",
   "verify_gate_sha256": "sha256:82c45e8ea1b41c201e190a24826abfbbecf99ab18dd6367292d7650a17b728d2"
